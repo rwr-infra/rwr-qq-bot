@@ -1,74 +1,144 @@
 import { createCanvas, Canvas2DContext } from '../../../services/canvasBackend';
 import { IUserMatchedServerItem, OnlineServerItem } from '../types/types';
-import {
-    getServerInfoDisplaySectionText,
-    getCountColor,
-} from '../utils/utils';
+import { getCountColor, getMapShortName } from '../utils/utils';
 import { BaseCanvas, CanvasSize } from '../../../services/baseCanvas';
 import { buildCanvasFont, CANVAS_FONT } from '../../../services/canvasFonts';
 import {
+    chamferRectPath,
+    colorWithAlpha,
     drawSegments,
     measureSegmentsWidth,
-    layoutChips,
-    ChipLayout,
-    ChipItem,
+    truncate,
     TextSegment,
-    CHIP_FONT_PT,
-    CHIP_PAD_X,
-    CHIP_H,
-    CHIP_GAP_X,
-    CHIP_GAP_Y,
 } from '../../../services/canvasHelpers';
-import { CANVAS_COLORS, CANVAS_SPACE } from '../../../services/canvasTheme';
 import {
-    CANVAS_CARD_CONTENT_MAX_W,
-    buildTruncatedNameSegments,
-    clampCanvasWidth,
+    CANVAS_CHAMFER,
+    CANVAS_COLORS,
+    CANVAS_SPACE,
+} from '../../../services/canvasTheme';
+import {
+    CANVAS_MAX_WIDTH,
+    CANVAS_RAIL_W,
+    TELEMETRY_STRIP_H,
+    drawInkCenteredText,
+    drawSegmentedLoadBar,
+    getSegmentedLoadBarWidth,
+    measureMiniTagWidth,
     renderCard,
-    renderChip,
-    renderEmptyCard,
+    renderMiniTag,
+    renderTacticalHeader,
+    renderTelemetryRail,
+    renderTelemetryStrip,
+    TacticalHeaderBadge,
+    TelemetryStripCell,
 } from '../../../services/canvasLayout';
 
 // ============================================================================
-// 布局常量(统一走设计 token, 见 src/services/canvasTheme.ts / canvasLayout.ts)
+// 布局常量 — Iteration 02 (Concept 07 G&K Cyber Tactical HUD v2)
 // ============================================================================
-const PAD = CANVAS_SPACE[6];
-const TITLE_H = 56;
-const SECTION_GAP = CANVAS_SPACE[4];
+const PAD = CANVAS_SPACE[6]; // 上/右/下外边距 24
+const CONTENT_X = CANVAS_RAIL_W + CANVAS_SPACE[5]; // 左侧遥测轨 28 + 20 = 48
+const CONTENT_W = CANVAS_MAX_WIDTH - CONTENT_X - PAD; // 808
 
-const CARD_GAP = CANVAS_SPACE[3];
-const CARD_PAD_X = CANVAS_SPACE[4];
-const CARD_PAD_Y = CANVAS_SPACE[4];
-const HEADER_H = 30; // 卡片头部行高(服务器名行)
-const HEADER_TO_CHIP_GAP = 10;
-
-const EMPTY_CARD_H = 64; // 空结果态卡片高
+const HEADER_H = 88;
+const HEADER_SECTION_GAP = CANVAS_SPACE[4]; // 16
+const STRIP_TO_CARDS_GAP = CANVAS_SPACE[4]; // 16
+const SECTION_GAP = CANVAS_SPACE[4]; // 16
 const FOOTER_H = 40;
 
-const WRAP_W_MIN = 360; // chip 区目标换行宽下限
-const WRAP_W_MAX = 760; // chip 区目标换行宽上限(控制图片不要过宽)
+const CARD_GAP = CANVAS_SPACE[3]; // 12
+const CARD_PAD_X = CANVAS_SPACE[4]; // 16
+const CARD_PAD_TOP = 14;
+const CARD_PAD_BOTTOM = 12;
+const CARD_ROW1_H = 26;
+const CARD_ROW1_TO_CHIPS_GAP = 10;
+const CARD_CHIPS_TO_DIVIDER_GAP = 12;
+const CARD_DIVIDER_H = 1;
+const CARD_DIVIDER_TO_META_GAP = 8;
+const CARD_META_H = 18;
 
-// 配色统一取自共享主题
-const COLOR_TEXT = CANVAS_COLORS.TEXT;
-const COLOR_MUTED = CANVAS_COLORS.TEXT_MUTED;
-const MAP_TEXT_COLOR = CANVAS_COLORS.TEXT;
-const CHIP_BG = CANVAS_COLORS.CHIP_BG;
-const CHIP_TEXT = CANVAS_COLORS.INFO; // 命中玩家文本(语义 INFO 色)
-const QUERY_HIGHLIGHT = CANVAS_COLORS.INFO; // 标题中查询词高亮
+const CHIP_H = 28;
+const CHIP_PAD_LEFT = 8;
+const CHIP_RETICLE_GAP = 5;
+const CHIP_PAD_RIGHT = 10;
+const CHIP_GAP_X = 8;
+const CHIP_GAP_Y = 8;
+const CHIP_CUT = 5;
+const CHIP_FONT_PT = 11;
+const CHIP_RETICLE_GLYPH = '⌖';
 
-const TITLE_PREFIX = '查询 ';
-const TITLE_SUFFIX = ' 所在服务器';
-const TITLE_GAP = 40;
+const EMPTY_CARD_H = 148;
+
+const RAIL_TOP_LABEL = 'RWR.FIND // #w';
+const RAIL_BOTTOM_LABEL = 'TARGET LOCK';
+const EYEBROW_TEXT = 'TARGET LOCATOR // PLAYER SEARCH';
+
+const CHIP_RETICLE_FONT = buildCanvasFont(10.5, CANVAS_FONT.weight.bold, 'mono');
+const CHIP_TEXT_FONT = buildCanvasFont(CHIP_FONT_PT, CANVAS_FONT.weight.normal, 'mono');
+const CHIP_MATCH_FONT = buildCanvasFont(CHIP_FONT_PT, CANVAS_FONT.weight.bold, 'mono');
 
 interface ServerGroup {
     server: OnlineServerItem;
     users: string[];
 }
 
+interface HighlightSegment {
+    text: string;
+    matched: boolean;
+    w: number;
+}
+
+interface TargetChip {
+    segments: HighlightSegment[];
+    reticleW: number;
+    w: number;
+}
+
+interface TargetChipRow {
+    chips: TargetChip[];
+}
+
+/** 忽略大小写切分玩家名中的全部非重叠命中片段 */
+function splitHighlightParts(
+    text: string,
+    query: string,
+): Array<{ text: string; matched: boolean }> {
+    const q = query.trim();
+    if (!q || !text) {
+        return [{ text, matched: false }];
+    }
+
+    const lowerText = text.toLowerCase();
+    const lowerQuery = q.toLowerCase();
+    // 罕见 Unicode 大小写折叠改变长度时退回整段不高亮，避免下标错位
+    if (lowerText.length !== text.length || lowerQuery.length === 0) {
+        return [{ text, matched: false }];
+    }
+
+    const parts: Array<{ text: string; matched: boolean }> = [];
+    let cursor = 0;
+    while (cursor < text.length) {
+        const idx = lowerText.indexOf(lowerQuery, cursor);
+        if (idx === -1) {
+            parts.push({ text: text.slice(cursor), matched: false });
+            break;
+        }
+        if (idx > cursor) {
+            parts.push({ text: text.slice(cursor, idx), matched: false });
+        }
+        parts.push({
+            text: text.slice(idx, idx + lowerQuery.length),
+            matched: true,
+        });
+        cursor = idx + lowerQuery.length;
+    }
+    return parts.length > 0 ? parts : [{ text, matched: false }];
+}
+
 /**
- * 玩家位置查询画布 — 按服务器分组卡片(与 PlayersCanvas 设计语言一致):
- *   标题(高亮查询词) + 每个命中服务器一张圆角卡片(服务器信息 + 命中玩家 chip 流式排布) + 页脚
- * 画布宽度 clamp 到 [560, 880]。
+ * 玩家位置查询画布 — Iteration 02 Target Locator HUD:
+ *   左侧 28px 竖排遥测轨 + 统一眉标页头 + 4 格单行微遥测摘要条 +
+ *   按可进优先排序的切角追踪卡片(带查询词高亮的准星目标 chip + 占用条 + 虚线元信息)
  */
 export class WhereisCanvas extends BaseCanvas {
     matchList: IUserMatchedServerItem[];
@@ -80,9 +150,10 @@ export class WhereisCanvas extends BaseCanvas {
     renderWidth = 0;
     renderHeight = 0;
     totalFooter = '';
-    targetWrapW = WRAP_W_MIN;
     groups: ServerGroup[] = [];
-    groupLayouts: ChipLayout[] = [];
+
+    private nodeCodes: string[] = [];
+    private groupChipRows: TargetChipRow[][] = [];
 
     constructor(
         matchList: IUserMatchedServerItem[],
@@ -97,216 +168,319 @@ export class WhereisCanvas extends BaseCanvas {
         this.fileName = fileName;
     }
 
-    private get isEmpty(): boolean {
-        return this.groups.length === 0;
+    private freeSlots(server: OnlineServerItem): number {
+        return Math.max(0, server.max_players - server.current_players);
     }
 
-    /** 按服务器归并命中玩家(保持首次出现顺序) */
+    /** 卡片语义色: 剩>=4绿 / 剩1..3琥珀 / 满员绯红 */
+    private cardAccentColor(server: OnlineServerItem): string {
+        const free = this.freeSlots(server);
+        if (free <= 0) {
+            return CANVAS_COLORS.DANGER;
+        }
+        if (free <= 3) {
+            return CANVAS_COLORS.AMBER_500;
+        }
+        return CANVAS_COLORS.SUCCESS;
+    }
+
+    /** 按服务器归并并排序(有空位优先，按空位数降序，保持首次出现顺序兜底) */
     private buildGroups(): ServerGroup[] {
-        const map = new Map<string, ServerGroup>();
-        const order: string[] = [];
+        const map = new Map<string, { group: ServerGroup; order: number }>();
+        let nextOrder = 0;
+
         this.matchList.forEach((m) => {
             const key = `${m.server.address}:${m.server.port}`;
-            let group = map.get(key);
-            if (!group) {
-                group = { server: m.server, users: [] };
-                map.set(key, group);
-                order.push(key);
+            let entry = map.get(key);
+            if (!entry) {
+                entry = {
+                    group: { server: m.server, users: [] },
+                    order: nextOrder++,
+                };
+                map.set(key, entry);
             }
-            group.users.push(m.user);
+            entry.group.users.push(m.user);
         });
-        return order.map((k) => map.get(k)!);
+
+        const entries = Array.from(map.values());
+        entries.sort((a, b) => {
+            const freeA = this.freeSlots(a.group.server);
+            const freeB = this.freeSlots(b.group.server);
+            const hasFreeA = freeA > 0 ? 1 : 0;
+            const hasFreeB = freeB > 0 ? 1 : 0;
+            if (hasFreeA !== hasFreeB) {
+                return hasFreeB - hasFreeA;
+            }
+            if (freeA !== freeB) {
+                return freeB - freeA;
+            }
+            return a.order - b.order;
+        });
+
+        return entries.map((e) => e.group);
     }
 
-    private chipItemsOf(group: ServerGroup): ChipItem[] {
-        return group.users.map((name) => ({
-            displayName: name,
-            isModerator: false,
-        }));
-    }
-
-    /** 卡片头部分段(服务器名 + 人数 + 地图); 服务器名按可用宽截断 */
-    private buildHeaderSegments(
-        server: OnlineServerItem,
+    private layoutTargetChips(
         ctx: Canvas2DContext,
-    ): TextSegment[] {
-        const sec = getServerInfoDisplaySectionText(server);
-        const tail: TextSegment[] = [
-            {
-                text: sec.playersSection,
-                color: getCountColor(
-                    server.current_players,
-                    server.max_players,
-                ),
-                font: buildCanvasFont(
-                    CANVAS_FONT.size.lg,
-                    CANVAS_FONT.weight.bold,
-                    'mono',
-                ),
-            },
-            {
-                text: sec.mapSection,
-                color: MAP_TEXT_COLOR,
-                font: buildCanvasFont(
-                    CANVAS_FONT.size.base,
-                    CANVAS_FONT.weight.bold,
-                    'sans',
-                ),
-            },
-        ];
-        const nameFont = buildCanvasFont(
-            CANVAS_FONT.size.lg,
-            CANVAS_FONT.weight.bold,
-            'sans',
-        );
-        return buildTruncatedNameSegments(
-            ctx,
-            server.name,
-            tail,
-            CANVAS_CARD_CONTENT_MAX_W,
-            nameFont,
-        );
+        users: string[],
+        maxRowW: number,
+    ): TargetChipRow[] {
+        const rows: TargetChipRow[] = [];
+        let currentRow: TargetChip[] = [];
+        let currentW = 0;
+
+        ctx.font = CHIP_RETICLE_FONT;
+        const reticleW = ctx.measureText(CHIP_RETICLE_GLYPH).width;
+        const chromeW =
+            CHIP_PAD_LEFT + reticleW + CHIP_RETICLE_GAP + CHIP_PAD_RIGHT;
+        const maxTextW = Math.max(40, maxRowW - chromeW);
+
+        users.forEach((rawName) => {
+            const measureSegments = (name: string): HighlightSegment[] => {
+                const rawParts = splitHighlightParts(name, this.query);
+                return rawParts.map((part) => {
+                    ctx.font = part.matched ? CHIP_MATCH_FONT : CHIP_TEXT_FONT;
+                    return {
+                        text: part.text,
+                        matched: part.matched,
+                        w: ctx.measureText(part.text).width,
+                    };
+                });
+            };
+
+            let segments = measureSegments(rawName);
+            let textW = segments.reduce((sum, s) => sum + s.w, 0);
+
+            if (textW > maxTextW) {
+                ctx.font = CHIP_MATCH_FONT;
+                const clipped = truncate(ctx, rawName, maxTextW);
+                segments = measureSegments(clipped);
+                textW = segments.reduce((sum, s) => sum + s.w, 0);
+            }
+
+            const chipW = Math.min(maxRowW, Math.ceil(chromeW + textW));
+            const chip: TargetChip = { segments, reticleW, w: chipW };
+
+            const nextW =
+                currentRow.length > 0 ? currentW + CHIP_GAP_X + chipW : chipW;
+            if (currentRow.length > 0 && nextW > maxRowW) {
+                rows.push({ chips: currentRow });
+                currentRow = [chip];
+                currentW = chipW;
+            } else {
+                currentRow.push(chip);
+                currentW = nextW;
+            }
+        });
+
+        if (currentRow.length > 0) {
+            rows.push({ chips: currentRow });
+        }
+
+        return rows;
     }
 
-    /** 标题左侧分段(高亮查询词) */
-    private buildTitleSegments(): TextSegment[] {
-        const font = buildCanvasFont(
+    private buildHeaderBadge(): TacticalHeaderBadge {
+        const valueFont = buildCanvasFont(12, CANVAS_FONT.weight.bold, 'mono');
+        if (this.count > 0) {
+            return {
+                title: 'LOCK STATUS',
+                accentColor: CANVAS_COLORS.INFO,
+                valueSegments: [
+                    {
+                        text: `● ${this.count} MATCH`,
+                        color: CANVAS_COLORS.INFO,
+                        font: valueFont,
+                    },
+                ],
+            };
+        }
+        return {
+            title: 'LOCK STATUS',
+            accentColor: CANVAS_COLORS.DANGER,
+            valueSegments: [
+                {
+                    text: '0 MATCH',
+                    color: CANVAS_COLORS.DANGER,
+                    font: valueFont,
+                },
+            ],
+        };
+    }
+
+    private estimateBadgeWidth(
+        ctx: Canvas2DContext,
+        badge: TacticalHeaderBadge,
+    ): number {
+        const titleFont = buildCanvasFont(8.5, CANVAS_FONT.weight.bold, 'mono');
+        ctx.font = titleFont;
+        const titleW = ctx.measureText(badge.title).width;
+        const valW = measureSegmentsWidth(ctx, badge.valueSegments);
+        return Math.max(124, Math.ceil(Math.max(titleW, valW)) + 28);
+    }
+
+    private buildTitleSegments(
+        ctx: Canvas2DContext,
+        badge: TacticalHeaderBadge,
+    ): TextSegment[] {
+        const prefixFont = buildCanvasFont(
             CANVAS_FONT.size['2xl'],
             CANVAS_FONT.weight.bold,
             'sans',
         );
-        return [
-            { text: TITLE_PREFIX, color: COLOR_TEXT, font },
-            { text: `"${this.query}"`, color: QUERY_HIGHLIGHT, font },
-            { text: TITLE_SUFFIX, color: COLOR_TEXT, font },
-        ];
-    }
-
-    /** 标题右侧统计分段 */
-    private buildTitleStatSegments(): TextSegment[] {
-        const labelFont = buildCanvasFont(
-            CANVAS_FONT.size.base,
-            CANVAS_FONT.weight.normal,
-            'sans',
-        );
-        const valueFont = buildCanvasFont(
-            CANVAS_FONT.size.base,
+        const queryFont = buildCanvasFont(
+            CANVAS_FONT.size['2xl'],
             CANVAS_FONT.weight.bold,
             'mono',
         );
+        const prefixText = '目标定位：';
+        ctx.font = prefixFont;
+        const prefixW = ctx.measureText(prefixText).width;
+        ctx.font = queryFont;
+        const quotesW = ctx.measureText('""').width;
+        const badgeW = this.estimateBadgeWidth(ctx, badge);
+        const maxQueryW = Math.max(
+            60,
+            CONTENT_W - badgeW - 24 - prefixW - quotesW,
+        );
+        const displayQuery = truncate(ctx, this.query, maxQueryW);
+
         return [
+            { text: prefixText, color: CANVAS_COLORS.TEXT, font: prefixFont },
             {
-                text: `${this.groups.length}`,
-                color: COLOR_TEXT,
-                font: valueFont,
+                text: `"${displayQuery}"`,
+                color: CANVAS_COLORS.INFO,
+                font: queryFont,
             },
-            { text: ' 服务器  ·  ', color: COLOR_MUTED, font: labelFont },
-            { text: `${this.count}`, color: COLOR_TEXT, font: valueFont },
-            { text: ' 结果', color: COLOR_MUTED, font: labelFont },
         ];
     }
 
-    /** 单张卡片高度 */
-    private cardHeight(layout: ChipLayout): number {
-        const chipAreaH = layout.rows > 0 ? layout.chipAreaH : CHIP_H;
+    private buildSubtitleSegments(): TextSegment[] {
+        const labelFont = buildCanvasFont(
+            CANVAS_FONT.size.sm,
+            CANVAS_FONT.weight.normal,
+            'sans',
+        );
+        const numFont = buildCanvasFont(
+            CANVAS_FONT.size.sm,
+            CANVAS_FONT.weight.bold,
+            'mono',
+        );
+        const nodeColor =
+            this.groups.length > 0
+                ? CANVAS_COLORS.SUCCESS
+                : CANVAS_COLORS.DANGER;
+        const matchColor =
+            this.count > 0 ? CANVAS_COLORS.SUCCESS : CANVAS_COLORS.DANGER;
+
+        return [
+            { text: '命中 ', color: CANVAS_COLORS.TEXT_MUTED, font: labelFont },
+            {
+                text: `${this.groups.length}`,
+                color: nodeColor,
+                font: numFont,
+            },
+            {
+                text: ' 台节点  ·  共 ',
+                color: CANVAS_COLORS.TEXT_MUTED,
+                font: labelFont,
+            },
+            { text: `${this.count}`, color: matchColor, font: numFont },
+            {
+                text: ' 名在线目标  ·  按可进优先排序',
+                color: CANVAS_COLORS.TEXT_MUTED,
+                font: labelFont,
+            },
+        ];
+    }
+
+    private buildTelemetryCells(): TelemetryStripCell[] {
+        let bestValue = '无';
+        let bestColor: string = CANVAS_COLORS.TEXT_MUTED;
+
+        if (this.groups.length > 0) {
+            const bestFree = this.freeSlots(this.groups[0].server);
+            if (bestFree <= 0) {
+                bestValue = 'FULL';
+                bestColor = CANVAS_COLORS.DANGER;
+            } else {
+                bestValue = `${this.nodeCodes[0]} (${bestFree}空)`;
+                bestColor = CANVAS_COLORS.AMBER_400;
+            }
+        }
+
+        return [
+            {
+                label: 'QUERY',
+                value: `"${this.query}"`,
+                valueColor: CANVAS_COLORS.INFO,
+            },
+            {
+                label: '命中节点',
+                value: `${this.groups.length}`,
+            },
+            {
+                label: '匹配玩家',
+                value: `${this.count}`,
+                valueColor:
+                    this.count > 0
+                        ? CANVAS_COLORS.SUCCESS
+                        : CANVAS_COLORS.DANGER,
+            },
+            {
+                label: '推荐直进',
+                value: bestValue,
+                valueColor: bestColor,
+            },
+        ];
+    }
+
+    private cardHeight(rowCount: number): number {
+        const effectiveRows = Math.max(1, rowCount);
+        const chipsH =
+            effectiveRows * CHIP_H + (effectiveRows - 1) * CHIP_GAP_Y;
         return (
-            CARD_PAD_Y +
-            HEADER_H +
-            HEADER_TO_CHIP_GAP +
-            chipAreaH +
-            CARD_PAD_Y
+            CARD_PAD_TOP +
+            CARD_ROW1_H +
+            CARD_ROW1_TO_CHIPS_GAP +
+            chipsH +
+            CARD_CHIPS_TO_DIVIDER_GAP +
+            CARD_DIVIDER_H +
+            CARD_DIVIDER_TO_META_GAP +
+            CARD_META_H +
+            CARD_PAD_BOTTOM
         );
     }
 
-    /**
-     * 测量阶段: 分组、确定目标换行宽、缓存各组 chip 布局, 计算画布宽高。
-     */
-    private prepare() {
+    /** 测量阶段: 分组排序、计算各卡片 chip 换行布局、确定固定宽与精确高度 */
+    private prepare(): void {
         this.groups = this.buildGroups();
+        this.nodeCodes = this.groups.map(
+            (_, idx) => `SRV-${String(idx + 1).padStart(2, '0')}`,
+        );
 
         const tmp = createCanvas(1, 1);
         const ctx = tmp.getContext('2d');
-
-        // (1) 头行最大宽(服务器名按可用宽截断)
-        let headerMaxW = 0;
-        this.groups.forEach((g) => {
-            headerMaxW = Math.max(
-                headerMaxW,
-                measureSegmentsWidth(ctx, this.buildHeaderSegments(g.server, ctx)),
-            );
-        });
-
-        // (2) 单 chip 最大宽
-        ctx.font = buildCanvasFont(CHIP_FONT_PT);
-        let chipMaxSingle = 0;
-        this.groups.forEach((g) => {
-            this.chipItemsOf(g).forEach((it) => {
-                const w = ctx.measureText(it.displayName).width + CHIP_PAD_X * 2;
-                chipMaxSingle = Math.max(chipMaxSingle, w);
-            });
-        });
-
-        // (3) 目标换行宽
-        this.targetWrapW = Math.max(
-            Math.min(Math.max(headerMaxW, WRAP_W_MIN), WRAP_W_MAX),
-            chipMaxSingle,
+        const chipRowW = CONTENT_W - CARD_PAD_X * 2;
+        this.groupChipRows = this.groups.map((g) =>
+            this.layoutTargetChips(ctx, g.users, chipRowW),
         );
 
-        // (4) 每组 wrap 并缓存
-        this.groupLayouts = this.groups.map((g) =>
-            layoutChips(ctx, this.chipItemsOf(g), this.targetWrapW),
-        );
-        const maxChipLineW = this.groupLayouts.reduce(
-            (m, l) => Math.max(m, l.maxLineWidth),
-            0,
-        );
-
-        // (5) footer 宽
-        this.renderFooter(ctx);
-        ctx.font = buildCanvasFont(CANVAS_FONT.size.xs);
-        const footerW = this.totalFooter
-            ? ctx.measureText(this.totalFooter).width
-            : 0;
-
-        // (6) 标题宽
-        const titleLeftW = measureSegmentsWidth(ctx, this.buildTitleSegments());
-        const titleStatW = measureSegmentsWidth(
-            ctx,
-            this.buildTitleStatSegments(),
-        );
-        const titleW = titleLeftW + TITLE_GAP + titleStatW;
-
-        // (7) 空态卡片文本宽
-        let emptyW = 0;
-        if (this.isEmpty) {
-            ctx.font = buildCanvasFont(CANVAS_FONT.size.base, 'normal', 'sans');
-            emptyW = ctx.measureText(this.emptyText()).width;
-        }
-
-        // (8) 整图宽高(内容自然宽 clamp)
-        const naturalW = Math.max(
-            PAD * 2 + titleW,
-            PAD * 2 + Math.max(headerMaxW, maxChipLineW) + CARD_PAD_X * 2,
-            PAD * 2 + emptyW + CARD_PAD_X * 2,
-            20 + footerW,
-        );
-        this.renderWidth = clampCanvasWidth(naturalW);
+        this.renderWidth = CANVAS_MAX_WIDTH;
         this.renderHeight = this.computeHeight();
     }
 
-    private emptyText(): string {
-        return `未查询到 "${this.query}" 的结果`;
-    }
-
     private computeHeight(): number {
-        let h = PAD + TITLE_H;
+        let h = PAD;
+        h += HEADER_H + HEADER_SECTION_GAP;
+        h += TELEMETRY_STRIP_H + STRIP_TO_CARDS_GAP;
 
-        if (this.isEmpty) {
+        if (this.groups.length === 0) {
             h += EMPTY_CARD_H;
         } else {
-            this.groupLayouts.forEach((layout, i) => {
-                h += this.cardHeight(layout);
-                if (i < this.groupLayouts.length - 1) {
+            this.groupChipRows.forEach((rows, i) => {
+                h += this.cardHeight(rows.length);
+                if (i < this.groupChipRows.length - 1) {
                     h += CARD_GAP;
                 }
             });
@@ -317,66 +491,362 @@ export class WhereisCanvas extends BaseCanvas {
         return Math.ceil(h);
     }
 
-    private renderTitle(ctx: Canvas2DContext, y: number): number {
-        ctx.textBaseline = 'top';
-        drawSegments(ctx, PAD, y, this.buildTitleSegments(), 'left');
-        drawSegments(
-            ctx,
-            this.renderWidth - PAD,
-            y + 10,
-            this.buildTitleStatSegments(),
-            'right',
-        );
-        ctx.textAlign = 'left';
-        return y + TITLE_H;
+    /** 为卡片绘制被切角裁剪的左侧 4px 语义竖条和右上角 34px 细条 */
+    private drawCardAccents(
+        ctx: Canvas2DContext,
+        x: number,
+        y: number,
+        w: number,
+        h: number,
+        color: string,
+    ): void {
+        ctx.save();
+        chamferRectPath(ctx, x, y, w, h, CANVAS_CHAMFER.md);
+        ctx.clip();
+        ctx.fillStyle = color;
+        ctx.fillRect(x, y, 4, h);
+        ctx.fillRect(x + w - 34, y, 34, 2);
+        ctx.restore();
     }
 
     private renderEmptyState(ctx: Canvas2DContext, y: number): number {
-        const cardX = PAD;
-        const cardW = this.renderWidth - PAD * 2;
+        const x = CONTENT_X;
+        const w = CONTENT_W;
+        const h = EMPTY_CARD_H;
 
-        renderEmptyCard(ctx, cardX, y, cardW, EMPTY_CARD_H, this.emptyText());
+        ctx.save();
+        chamferRectPath(ctx, x, y, w, h, CANVAS_CHAMFER.md);
+        ctx.fillStyle = colorWithAlpha(CANVAS_COLORS.DANGER, 0.08);
+        ctx.fill();
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = colorWithAlpha(CANVAS_COLORS.DANGER, 0.42);
+        ctx.stroke();
 
-        y += EMPTY_CARD_H + SECTION_GAP;
-        return y;
+        // 左侧 4px 绯红竖条
+        chamferRectPath(ctx, x, y, w, h, CANVAS_CHAMFER.md);
+        ctx.clip();
+        ctx.fillStyle = CANVAS_COLORS.DANGER;
+        ctx.fillRect(x, y, 4, h);
+        ctx.restore();
+
+        // 内联虚线雷达准星
+        const cx = x + w / 2;
+        const cy = y + 48;
+        ctx.save();
+        ctx.strokeStyle = colorWithAlpha(CANVAS_COLORS.DANGER, 0.65);
+        ctx.lineWidth = 1.25;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.arc(cx, cy, 24, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.setLineDash([]);
+        ctx.strokeStyle = colorWithAlpha(CANVAS_COLORS.DANGER, 0.45);
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 11, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.strokeStyle = colorWithAlpha(CANVAS_COLORS.DANGER, 0.55);
+        ctx.beginPath();
+        ctx.moveTo(cx - 30, cy);
+        ctx.lineTo(cx - 6, cy);
+        ctx.moveTo(cx + 6, cy);
+        ctx.lineTo(cx + 30, cy);
+        ctx.moveTo(cx, cy - 30);
+        ctx.lineTo(cx, cy - 6);
+        ctx.moveTo(cx, cy + 6);
+        ctx.lineTo(cx, cy + 30);
+        ctx.stroke();
+
+        ctx.fillStyle = CANVAS_COLORS.DANGER;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+
+        // 标题与副标题
+        ctx.save();
+        ctx.textAlign = 'center';
+        ctx.font = buildCanvasFont(
+            CANVAS_FONT.size.base,
+            CANVAS_FONT.weight.bold,
+            'mono',
+        );
+        ctx.fillStyle = CANVAS_COLORS.DANGER;
+        drawInkCenteredText(
+            ctx,
+            'TARGET NOT FOUND // 未找到匹配在线玩家',
+            cx,
+            y + 96,
+        );
+
+        ctx.font = buildCanvasFont(
+            CANVAS_FONT.size.sm,
+            CANVAS_FONT.weight.normal,
+            'sans',
+        );
+        ctx.fillStyle = CANVAS_COLORS.TEXT_MUTED;
+        drawInkCenteredText(
+            ctx,
+            '可尝试缩短关键词（忽略大小写），或使用 #p 查看全服在线名册',
+            cx,
+            y + 122,
+        );
+        ctx.restore();
+
+        return y + h + SECTION_GAP;
+    }
+
+    private computeSharedBaseline(
+        ctx: Canvas2DContext,
+        midY: number,
+        font: string,
+    ): { y: number; useMiddle: boolean } {
+        ctx.font = font;
+        const m = ctx.measureText('Mg');
+        if (
+            typeof m.actualBoundingBoxAscent === 'number' &&
+            typeof m.actualBoundingBoxDescent === 'number'
+        ) {
+            return {
+                y:
+                    midY +
+                    (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) /
+                        2,
+                useMiddle: false,
+            };
+        }
+        return { y: midY, useMiddle: true };
     }
 
     private renderGroupCards(ctx: Canvas2DContext, y: number): number {
-        const cardX = PAD;
-        const cardW = this.renderWidth - PAD * 2;
+        const cardX = CONTENT_X;
+        const cardW = CONTENT_W;
+        const innerW = cardW - CARD_PAD_X * 2;
+        const loadBarW = getSegmentedLoadBarWidth();
+        const nodeFont = buildCanvasFont(9, CANVAS_FONT.weight.bold, 'mono');
+        const nameFont = buildCanvasFont(14, CANVAS_FONT.weight.bold, 'sans');
+        const metaMonoFont = buildCanvasFont(
+            10.5,
+            CANVAS_FONT.weight.bold,
+            'mono',
+        );
+        const metaSansFont = buildCanvasFont(
+            10.5,
+            CANVAS_FONT.weight.normal,
+            'sans',
+        );
 
         this.groups.forEach((group, i) => {
-            const layout = this.groupLayouts[i];
-            const cardH = this.cardHeight(layout);
+            const { server } = group;
+            const nodeCode = this.nodeCodes[i];
+            const rows = this.groupChipRows[i];
+            const cardH = this.cardHeight(rows.length);
+            const free = this.freeSlots(server);
+            const accent = this.cardAccentColor(server);
+            const innerX = cardX + CARD_PAD_X;
+            const innerRight = cardX + cardW - CARD_PAD_X;
 
-            // 卡片背景 + 投影
+            // 切角卡片底 + 语义左竖条 + 右上细条
             renderCard(ctx, cardX, y, cardW, cardH);
+            this.drawCardAccents(ctx, cardX, y, cardW, cardH, accent);
 
-            // 头部信息行
-            ctx.textBaseline = 'middle';
-            drawSegments(
-                ctx,
-                cardX + CARD_PAD_X,
-                y + CARD_PAD_Y + HEADER_H / 2,
-                this.buildHeaderSegments(group.server, ctx),
-                'left',
+            // Row 1: 节点编号 + 服务器名 + 可选 mode 标签 | 分段占用条 + 空位标签
+            const row1MidY = y + CARD_PAD_TOP + CARD_ROW1_H / 2;
+            const slotTagText = free <= 0 ? 'FULL' : `剩 ${free} 空位`;
+            const slotTagW = measureMiniTagWidth(ctx, slotTagText, 8.5);
+            const rightBlockW = loadBarW + 10 + slotTagW;
+
+            const modeText = server.mode?.trim()
+                ? server.mode.trim().toUpperCase()
+                : '';
+            const modeTagW = modeText
+                ? measureMiniTagWidth(ctx, modeText, 8.5)
+                : 0;
+            const modeBlockW = modeTagW > 0 ? 8 + modeTagW : 0;
+
+            ctx.font = nodeFont;
+            const nodeW = ctx.measureText(nodeCode).width;
+            const nameMaxW = Math.max(
+                80,
+                innerW - nodeW - 8 - modeBlockW - rightBlockW - 14,
             );
 
-            // chip 区
-            const chipX0 = cardX + CARD_PAD_X;
-            const chipY0 = y + CARD_PAD_Y + HEADER_H + HEADER_TO_CHIP_GAP;
+            ctx.save();
+            ctx.textAlign = 'left';
+            ctx.font = nodeFont;
+            ctx.fillStyle = CANVAS_COLORS.AMBER_400;
+            drawInkCenteredText(ctx, nodeCode, innerX, row1MidY);
 
-            layout.lines.forEach((line, rowIdx) => {
+            const nameX = innerX + nodeW + 8;
+            ctx.font = nameFont;
+            ctx.fillStyle = CANVAS_COLORS.TEXT;
+            const displayName = truncate(ctx, server.name, nameMaxW);
+            drawInkCenteredText(ctx, displayName, nameX, row1MidY);
+            const drawnNameW = ctx.measureText(displayName).width;
+            ctx.restore();
+
+            if (modeText) {
+                renderMiniTag(
+                    ctx,
+                    nameX + drawnNameW + 8,
+                    row1MidY - 9,
+                    modeText,
+                    CANVAS_COLORS.AMBER_500,
+                    { height: 18, fontPt: 8.5, align: 'left' },
+                );
+            }
+
+            const ratio =
+                server.max_players > 0
+                    ? server.current_players / server.max_players
+                    : 0;
+            const barX = innerRight - slotTagW - 10 - loadBarW;
+            drawSegmentedLoadBar(ctx, barX, row1MidY - 4.5, ratio, accent);
+            renderMiniTag(ctx, innerRight, row1MidY - 9, slotTagText, accent, {
+                height: 18,
+                fontPt: 8.5,
+                align: 'right',
+            });
+
+            // Row 2: 命中玩家目标 chip(含大小写不敏感查询词高亮)
+            const chipY0 =
+                y + CARD_PAD_TOP + CARD_ROW1_H + CARD_ROW1_TO_CHIPS_GAP;
+            rows.forEach((row, rowIdx) => {
                 const rowY = chipY0 + rowIdx * (CHIP_H + CHIP_GAP_Y);
-                let cx = chipX0;
-                line.chips.forEach((chip) => {
-                    renderChip(ctx, cx, rowY, chip.w, CHIP_H, chip.text, {
-                        bg: CHIP_BG,
-                        textColor: CHIP_TEXT,
+                const chipMidY = rowY + CHIP_H / 2;
+                const baseline = this.computeSharedBaseline(
+                    ctx,
+                    chipMidY,
+                    CHIP_MATCH_FONT,
+                );
+                let cx = innerX;
+
+                row.chips.forEach((chip) => {
+                    ctx.save();
+                    chamferRectPath(ctx, cx, rowY, chip.w, CHIP_H, CHIP_CUT);
+                    ctx.fillStyle = colorWithAlpha(CANVAS_COLORS.INFO, 0.09);
+                    ctx.fill();
+                    ctx.lineWidth = 1;
+                    ctx.strokeStyle = colorWithAlpha(CANVAS_COLORS.INFO, 0.42);
+                    ctx.stroke();
+
+                    // 左侧准星图标
+                    ctx.textAlign = 'left';
+                    ctx.font = CHIP_RETICLE_FONT;
+                    ctx.fillStyle = CANVAS_COLORS.INFO;
+                    drawInkCenteredText(
+                        ctx,
+                        CHIP_RETICLE_GLYPH,
+                        cx + CHIP_PAD_LEFT,
+                        chipMidY,
+                    );
+
+                    // 玩家名片段(统一基准线绘制，避免高亮片段上下抖动)
+                    let tx = cx + CHIP_PAD_LEFT + chip.reticleW + CHIP_RETICLE_GAP;
+                    ctx.textBaseline = baseline.useMiddle
+                        ? 'middle'
+                        : 'alphabetic';
+                    chip.segments.forEach((seg) => {
+                        ctx.font = seg.matched ? CHIP_MATCH_FONT : CHIP_TEXT_FONT;
+                        if (seg.matched) {
+                            ctx.fillStyle = colorWithAlpha(
+                                CANVAS_COLORS.AMBER_400,
+                                0.24,
+                            );
+                            ctx.fillRect(tx - 1, rowY + 5, seg.w + 2, CHIP_H - 10);
+                            ctx.fillStyle = CANVAS_COLORS.AMBER_400;
+                        } else {
+                            ctx.fillStyle = CANVAS_COLORS.TEXT;
+                        }
+                        ctx.fillText(seg.text, tx, baseline.y);
+                        tx += seg.w;
                     });
+                    ctx.restore();
+
                     cx += chip.w + CHIP_GAP_X;
                 });
             });
+
+            // Row 3: 虚线分隔 + 元信息
+            const effectiveRows = Math.max(1, rows.length);
+            const chipsH =
+                effectiveRows * CHIP_H + (effectiveRows - 1) * CHIP_GAP_Y;
+            const dividerY = chipY0 + chipsH + CARD_CHIPS_TO_DIVIDER_GAP;
+            const metaMidY =
+                dividerY +
+                CARD_DIVIDER_H +
+                CARD_DIVIDER_TO_META_GAP +
+                CARD_META_H / 2;
+
+            ctx.save();
+            ctx.beginPath();
+            ctx.setLineDash([4, 4]);
+            ctx.strokeStyle = CANVAS_COLORS.BORDER_WEAK;
+            ctx.lineWidth = 1;
+            ctx.moveTo(innerX, dividerY + 0.5);
+            ctx.lineTo(innerRight, dividerY + 0.5);
+            ctx.stroke();
+            ctx.restore();
+
+            const shortMap = server.map_id ? getMapShortName(server.map_id) : '';
+            const mapDisplay = shortMap || server.map_name || '-';
+            const leftMetaSegments: TextSegment[] = [
+                {
+                    text: mapDisplay,
+                    color: CANVAS_COLORS.AMBER_400,
+                    font: metaMonoFont,
+                },
+                {
+                    text: '  ·  ',
+                    color: CANVAS_COLORS.TEXT_MUTED,
+                    font: metaSansFont,
+                },
+                {
+                    text: `BOT ${server.bots ?? 0}`,
+                    color: CANVAS_COLORS.INFO,
+                    font: metaMonoFont,
+                },
+                {
+                    text: '  ·  ',
+                    color: CANVAS_COLORS.TEXT_MUTED,
+                    font: metaSansFont,
+                },
+                {
+                    text: `匹配 ${group.users.length} 人`,
+                    color: CANVAS_COLORS.TEXT_MUTED,
+                    font: metaSansFont,
+                },
+            ];
+
+            const pct =
+                server.max_players > 0
+                    ? Math.round(
+                          (server.current_players / server.max_players) * 100,
+                      )
+                    : 0;
+            const rightMetaSegments: TextSegment[] = [
+                {
+                    text: `${server.current_players} / ${server.max_players}`,
+                    color: getCountColor(
+                        server.current_players,
+                        server.max_players,
+                    ),
+                    font: metaMonoFont,
+                },
+                {
+                    text: ` (${pct}%)`,
+                    color: CANVAS_COLORS.TEXT_MUTED,
+                    font: metaMonoFont,
+                },
+            ];
+
+            ctx.save();
+            ctx.textBaseline = 'middle';
+            drawSegments(ctx, innerX, metaMidY, leftMetaSegments, 'left');
+            drawSegments(ctx, innerRight, metaMidY, rightMetaSegments, 'right');
+            ctx.restore();
 
             y += cardH;
             if (i < this.groups.length - 1) {
@@ -384,10 +854,11 @@ export class WhereisCanvas extends BaseCanvas {
             }
         });
 
-        y += SECTION_GAP;
-        ctx.textBaseline = 'top';
-        ctx.textAlign = 'left';
-        return y;
+        return y + SECTION_GAP;
+    }
+
+    protected override getFooterLeftOffset(): number {
+        return CONTENT_X;
     }
 
     protected measure(): CanvasSize {
@@ -404,11 +875,41 @@ export class WhereisCanvas extends BaseCanvas {
     }
 
     protected paint(ctx: Canvas2DContext): number {
+        renderTelemetryRail(
+            ctx,
+            this.renderHeight,
+            RAIL_TOP_LABEL,
+            RAIL_BOTTOM_LABEL,
+        );
+
         let y = PAD;
-        y = this.renderTitle(ctx, y);
-        y = this.isEmpty
-            ? this.renderEmptyState(ctx, y)
-            : this.renderGroupCards(ctx, y);
+        const badge = this.buildHeaderBadge();
+        y = renderTacticalHeader(ctx, {
+            x: CONTENT_X,
+            y,
+            w: CONTENT_W,
+            eyebrow: EYEBROW_TEXT,
+            titleSegments: this.buildTitleSegments(ctx, badge),
+            subtitleSegments: this.buildSubtitleSegments(),
+            badge,
+            height: HEADER_H,
+            sectionGap: HEADER_SECTION_GAP,
+        });
+
+        y = renderTelemetryStrip(
+            ctx,
+            CONTENT_X,
+            y,
+            CONTENT_W,
+            this.buildTelemetryCells(),
+        );
+        y += STRIP_TO_CARDS_GAP;
+
+        y =
+            this.groups.length === 0
+                ? this.renderEmptyState(ctx, y)
+                : this.renderGroupCards(ctx, y);
+
         return y;
     }
 }
