@@ -60,7 +60,7 @@
 -   段二·服务器详情: 各服务器一行（斑马纹卡片）——服务器名、地图、玩家数（着色）、Bots 数、延迟（ICMP ping，着色：<80ms 绿 / <180ms 琥珀 / 更高红 / 超时灰）、地图时长
 -   段三·页脚: 渲染耗时与时间
 
-底色与 `servers`、`players` 一致（`#451a03`），可通过 `OUTPUT_BG_IMG` 叠加背景图层。
+底色统一走 `CANVAS_COLORS.BG`（冷曜石 `#0b0e14`，方案 07 G&K Cyber Tactical），可通过 `OUTPUT_BG_IMG` 叠加背景图层（`cover` 铺满 + 径向暗角蒙层）。
 
 ### 数据来源
 

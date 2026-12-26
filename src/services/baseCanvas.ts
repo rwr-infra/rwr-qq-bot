@@ -254,6 +254,22 @@ export abstract class BaseCanvas {
         }
     }
 
+    /** 纯估算新版战术页脚最小宽度(不产生绘制副作用, 供 measure 阶段使用) */
+    protected estimateFooterWidth(context: Canvas2DContext): number {
+        if (process.env.CANVAS_FOOTER_DISABLE === '1') {
+            return 0;
+        }
+        const prevFont = context.font;
+        context.font = buildCanvasFont(9, 'bold', 'mono');
+        const brandW = context.measureText('RWR QQ BOT').width;
+        context.font = buildCanvasFont(9, 'normal', 'mono');
+        const restW = context.measureText('  //  999ms    2026-12-26 21:14:00').width;
+        context.font = prevFont;
+        return Math.ceil(
+            this.getFooterLeftOffset() + 10 + brandW + restW + this.getFooterRightPadding(),
+        );
+    }
+
     renderFooter(context: Canvas2DContext, canvasWidth?: number) {
         if (process.env.CANVAS_FOOTER_DISABLE === '1') {
             return;
@@ -261,7 +277,10 @@ export abstract class BaseCanvas {
 
         const fixedTime = getFixedFooterTime();
         const endTime = fixedTime ?? dayjs();
-        const calcCost = fixedTime ? 0 : Math.max(0, endTime.diff(this.startTime));
+        const calcCost =
+            fixedTime || !this.startTime
+                ? 0
+                : Math.max(0, endTime.diff(this.startTime));
 
         // 保留 totalFooter 语义供宽度估算与单元测试断言
         this.totalFooter = getFooterText(calcCost, endTime);

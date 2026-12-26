@@ -238,23 +238,65 @@ export function drawDetailed24hChart(
     ctx.lineTo(cx + cw, avgY);
     ctx.stroke();
     ctx.setLineDash([]);
+
+    // 预计算峰谷气泡包围盒, 供 均N 标签避让
+    const computeCalloutBox = (
+        pt: { x: number; y: number; label: string; value: number },
+        prefix: string,
+        above: boolean,
+    ) => {
+        const txt = `${prefix}${pt.value} ${pt.label}`;
+        ctx.font = buildCanvasFont(compact ? 8 : 9, CANVAS_FONT.weight.bold, 'mono');
+        const bw = ctx.measureText(txt).width + 8;
+        const bh = compact ? 14 : 16;
+        const bx = Math.max(cx + 1, Math.min(cx + cw - bw - 1, pt.x - bw / 2));
+        const by = above
+            ? Math.max(y + 1, pt.y - bh - 6)
+            : Math.min(cy + ch - bh - 1, pt.y + 6);
+        return { txt, bx, by, bw, bh };
+    };
+    const rectsOverlap = (
+        a: { bx: number; by: number; bw: number; bh: number },
+        b: { bx: number; by: number; bw: number; bh: number },
+    ) =>
+        a.bx < b.bx + b.bw + 2 &&
+        a.bx + a.bw + 2 > b.bx &&
+        a.by < b.by + b.bh + 2 &&
+        a.by + a.bh + 2 > b.by;
+
+    const peakBox = computeCalloutBox(pts[peakIdx], '▲', true);
+    const lowBox = lowIdx !== peakIdx ? computeCalloutBox(pts[lowIdx], '▼', false) : null;
+
+    // 均值底衬标签: 默认右上角, 与峰/谷气泡重叠时自动避让到左上角或均线下方
     const avgTxt = `均${avg}`;
     ctx.font = buildCanvasFont(compact ? 8 : 9, CANVAS_FONT.weight.bold, 'mono');
-    const avgTw = ctx.measureText(avgTxt).width;
-    const avgBw = avgTw + 6;
+    const avgBw = ctx.measureText(avgTxt).width + 6;
     const avgBh = compact ? 12 : 14;
-    const avgBx = cx + cw - avgBw - 1;
-    const avgBy = Math.max(cy, avgY - avgBh - 2);
-    roundRectPath(ctx, avgBx, avgBy, avgBw, avgBh, 2);
-    ctx.fillStyle = colorWithAlpha(opts.labelBg, 0.88);
+    const avgCandidates = [
+        { bx: cx + cw - avgBw - 1, by: Math.max(cy, avgY - avgBh - 2) },
+        { bx: cx + 2, by: Math.max(cy, avgY - avgBh - 2) },
+        { bx: cx + cw - avgBw - 1, by: Math.min(cy + ch - avgBh - 1, avgY + 2) },
+        { bx: cx + 2, by: Math.min(cy + ch - avgBh - 1, avgY + 2) },
+    ];
+    const chosenAvg =
+        avgCandidates.find((cand) => {
+            const box = { ...cand, bw: avgBw, bh: avgBh };
+            return !rectsOverlap(box, peakBox) && (!lowBox || !rectsOverlap(box, lowBox));
+        }) ?? avgCandidates[0];
+    roundRectPath(ctx, chosenAvg.bx, chosenAvg.by, avgBw, avgBh, 2);
+    ctx.fillStyle = colorWithAlpha(opts.labelBg, 0.9);
     ctx.fill();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = opts.avgColor;
-    ctx.fillText(avgTxt, avgBx + avgBw / 2, avgBy + avgBh / 2);
+    ctx.fillText(avgTxt, chosenAvg.bx + avgBw / 2, chosenAvg.by + avgBh / 2);
 
     // 峰谷引线气泡 (防溢出左右裁剪)
-    const drawCallout = (pt: { x: number; y: number; label: string; value: number }, prefix: string, color: string, above: boolean) => {
+    const drawCallout = (
+        pt: { x: number; y: number },
+        box: { txt: string; bx: number; by: number; bw: number; bh: number },
+        color: string,
+    ) => {
         ctx.strokeStyle = colorWithAlpha(color, 0.35);
         ctx.lineWidth = 1;
         ctx.setLineDash([2, 2]);
@@ -272,44 +314,57 @@ export function drawDetailed24hChart(
         ctx.strokeStyle = opts.labelBg;
         ctx.stroke();
 
-        const txt = `${prefix}${pt.value} ${pt.label}`;
-        ctx.font = buildCanvasFont(compact ? 8 : 9, CANVAS_FONT.weight.bold, 'mono');
-        const tw = ctx.measureText(txt).width;
-        const bw = tw + 8;
-        const bh = compact ? 14 : 16;
-        const bx = Math.max(cx + 1, Math.min(cx + cw - bw - 1, pt.x - bw / 2));
-        const by = above
-            ? Math.max(y + 1, pt.y - bh - 6)
-            : Math.min(cy + ch - bh - 1, pt.y + 6);
-
-        roundRectPath(ctx, bx, by, bw, bh, 3);
+        roundRectPath(ctx, box.bx, box.by, box.bw, box.bh, 3);
         ctx.fillStyle = opts.labelBg;
         ctx.fill();
         ctx.lineWidth = 1;
         ctx.strokeStyle = color;
         ctx.stroke();
 
+        ctx.font = buildCanvasFont(compact ? 8 : 9, CANVAS_FONT.weight.bold, 'mono');
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillStyle = color;
-        ctx.fillText(txt, bx + bw / 2, by + bh / 2);
+        ctx.fillText(box.txt, box.bx + box.bw / 2, box.by + box.bh / 2);
     };
 
-    if (lowIdx !== peakIdx) {
-        drawCallout(pts[lowIdx], '▼', opts.lowColor, false);
+    if (lowBox) {
+        drawCallout(pts[lowIdx], lowBox, opts.lowColor);
     }
-    drawCallout(pts[peakIdx], '▲', opts.peakColor, true);
+    drawCallout(pts[peakIdx], peakBox, opts.peakColor);
 
-    // X 轴均匀时间刻度
+    // X 轴均匀时间刻度(保留首尾, 中间刻度按最小像素间距防重叠)
     ctx.font = buildCanvasFont(compact ? 8 : 9, CANVAS_FONT.weight.normal, 'mono');
     ctx.fillStyle = opts.mutedColor;
     ctx.textBaseline = 'middle';
+    const xLabelY = y + h - padB / 2;
+    const lastIdx = series.length - 1;
+    const firstW = ctx.measureText(series[0].label).width;
+    const lastW = ctx.measureText(series[lastIdx].label).width;
     const xStep = series.length >= 16 ? 4 : series.length >= 8 ? 2 : 1;
-    series.forEach((p, i) => {
-        if (i !== 0 && i !== series.length - 1 && i % xStep !== 0) return;
-        ctx.textAlign = i === 0 ? 'left' : i === series.length - 1 ? 'right' : 'center';
-        ctx.fillText(p.label, pts[i].x, y + h - padB / 2);
-    });
+    const minTickGap = compact ? 10 : 12;
+
+    let lastDrawnRight = pts[0].x + firstW;
+    ctx.textAlign = 'left';
+    ctx.fillText(series[0].label, pts[0].x, xLabelY);
+
+    if (lastIdx > 0) {
+        const endLeft = pts[lastIdx].x - lastW;
+        ctx.textAlign = 'right';
+        ctx.fillText(series[lastIdx].label, pts[lastIdx].x, xLabelY);
+
+        for (let i = xStep; i < lastIdx; i += xStep) {
+            const label = series[i].label;
+            const lw = ctx.measureText(label).width;
+            const left = pts[i].x - lw / 2;
+            const right = pts[i].x + lw / 2;
+            if (left - lastDrawnRight >= minTickGap && endLeft - right >= minTickGap) {
+                ctx.textAlign = 'center';
+                ctx.fillText(label, pts[i].x, xLabelY);
+                lastDrawnRight = right;
+            }
+        }
+    }
     ctx.restore();
 }
 
@@ -546,77 +601,6 @@ export function drawFitText(
     ctx.fillText(text, x, y);
 }
 
-export interface SparklineAxisLabelOptions {
-    x: number; // 折线图左边界
-    w: number; // 折线图宽度
-    labelY: number; // 刻度文本基线 y(调用方需先设 textBaseline='middle')
-    startLabel: string; // 起始刻度(左对齐于 x)
-    endLabel: string; // 终止刻度(右对齐于 x+w)
-    peakLabel: string | null; // 峰值刻度(居中于 peakX); 为 null 表示峰值在首/尾, 不绘制
-    peakX: number; // 峰值点 x 坐标
-    mutedColor: string; // 首/尾刻度颜色
-    peakColor: string; // 峰值刻度颜色
-    font: string; // 刻度字体(三者统一)
-    minGap?: number; // 峰值标签与首/尾标签的最小像素间隙, 默认 6
-}
-
-/**
- * 在折线图底部绘制「首 / 峰 / 尾」时间刻度。
- * 对峰值标签做像素级防重叠: 量出三者宽度, 若峰值标签盒与首/尾标签盒间距
- * 小于 minGap, 则跳过峰值标签(保留定义时间窗的首尾刻度)。
- * 调用方需先设置 textBaseline。绘制结束后恢复 textAlign='left'。
- */
-export function drawSparklineAxisLabels(
-    ctx: Canvas2DContext,
-    opts: SparklineAxisLabelOptions,
-) {
-    const {
-        x,
-        w,
-        labelY,
-        startLabel,
-        endLabel,
-        peakLabel,
-        peakX,
-        mutedColor,
-        peakColor,
-        font,
-        minGap = 6,
-    } = opts;
-
-    ctx.font = font;
-
-    // 首(左对齐) / 尾(右对齐)
-    ctx.fillStyle = mutedColor;
-    ctx.textAlign = 'left';
-    ctx.fillText(startLabel, x, labelY);
-
-    ctx.textAlign = 'right';
-    ctx.fillText(endLabel, x + w, labelY);
-
-    // 峰值(居中) —— 仅当与首/尾标签不重叠时绘制
-    if (peakLabel !== null) {
-        const wStart = ctx.measureText(startLabel).width;
-        const wEnd = ctx.measureText(endLabel).width;
-        const wPeak = ctx.measureText(peakLabel).width;
-
-        const peakLeft = peakX - wPeak / 2;
-        const peakRight = peakX + wPeak / 2;
-        const startRight = x + wStart;
-        const endLeft = x + w - wEnd;
-
-        const clearsStart = peakLeft - startRight >= minGap;
-        const clearsEnd = endLeft - peakRight >= minGap;
-
-        if (clearsStart && clearsEnd) {
-            ctx.fillStyle = peakColor;
-            ctx.textAlign = 'center';
-            ctx.fillText(peakLabel, peakX, labelY);
-        }
-    }
-
-    ctx.textAlign = 'left';
-}
 
 // ============================================================================
 // Chip(胶囊标签)流式布局 —— PlayersCanvas 使用

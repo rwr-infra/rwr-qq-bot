@@ -380,9 +380,13 @@ export class AnalyticsCanvas extends BaseCanvas {
                 label: '24H 最高点',
                 value: this.formatNum(metrics.peak24h),
                 valueColor: CANVAS_COLORS.DANGER,
-                sub: metrics.peak24hPoint
-                    ? `▲ ${metrics.peak24hPoint.date}`
-                    : '暂无24h数据',
+                sub:
+                    metrics.peak24hPoint &&
+                    metrics.peak24hPoint.count === metrics.peak24h
+                        ? `▲ ${metrics.peak24hPoint.date}`
+                        : metrics.peak24h !== null
+                          ? '近24h峰值'
+                          : '暂无24h数据',
             },
             {
                 label: '24H 最低点',
@@ -404,9 +408,13 @@ export class AnalyticsCanvas extends BaseCanvas {
                 label: '7D 最高峰值',
                 value: this.formatNum(metrics.peak7d),
                 valueColor: CANVAS_COLORS.AMBER_500,
-                sub: metrics.peak7dPoint
-                    ? `峰值日 ${metrics.peak7dPoint.date}`
-                    : '暂无7日数据',
+                sub:
+                    metrics.peak7dPoint &&
+                    metrics.peak7dPoint.count === metrics.peak7d
+                        ? `峰值日 ${metrics.peak7dPoint.date}`
+                        : metrics.peak7d !== null
+                          ? '近7日峰值'
+                          : '暂无7日数据',
             },
         ];
 
@@ -438,7 +446,7 @@ export class AnalyticsCanvas extends BaseCanvas {
             ctx,
             y,
             '全局趋势监测',
-            '24H 逐时 · 7D 高低区间',
+            '24H 逐时 · 7D 峰值趋势',
             { x: CONTENT_X, rightX: CONTENT_X + CONTENT_W },
         );
 
@@ -530,7 +538,7 @@ export class AnalyticsCanvas extends BaseCanvas {
             'sans',
         );
         ctx.fillStyle = CANVAS_COLORS.TEXT;
-        ctx.fillText('全局近 7 日高低区间', rightX + 14, y + 11);
+        ctx.fillText('全局近 7 日峰值趋势', rightX + 14, y + 11);
 
         if (metrics.peak7d !== null) {
             const segs: TextSegment[] = [
@@ -721,11 +729,13 @@ export class AnalyticsCanvas extends BaseCanvas {
             'left',
         );
 
-        // ▲高 peak@time
+        // ▲高 peak@time (仅当极值点与显示峰值一致时附时刻)
+        const peak24Time =
+            peak24Point && peak24Point.count === safePeak24
+                ? `@${peak24Point.date}`
+                : '';
         const peak24Text =
-            safePeak24 !== null
-                ? `▲高 ${safePeak24}${peak24Point ? `@${peak24Point.date}` : ''}`
-                : '▲高 —';
+            safePeak24 !== null ? `▲高 ${safePeak24}${peak24Time}` : '▲高 —';
         ctx.font = metaValFont;
         ctx.fillStyle = CANVAS_COLORS.DANGER;
         ctx.fillText(truncate(ctx, peak24Text, leftMaxW), leftX, y + 67);
@@ -737,11 +747,13 @@ export class AnalyticsCanvas extends BaseCanvas {
         ctx.fillStyle = CANVAS_COLORS.INFO;
         ctx.fillText(truncate(ctx, low24Text, leftMaxW), leftX, y + 83);
 
-        // 7d峰 Z (永不出现 undefined)
+        // 7d峰 Z (永不出现 undefined, 且仅当极值点一致时附日期)
+        const peak7Date =
+            peak7Point && peak7Point.count === safePeak7
+                ? `@${peak7Point.date}`
+                : '';
         const peak7Text =
-            safePeak7 !== null
-                ? `7d峰 ${safePeak7}${peak7Point ? `@${peak7Point.date}` : ''}`
-                : '7d峰 —';
+            safePeak7 !== null ? `7d峰 ${safePeak7}${peak7Date}` : '7d峰 —';
         ctx.fillStyle = CANVAS_COLORS.AMBER_500;
         ctx.fillText(truncate(ctx, peak7Text, leftMaxW), leftX, y + 99);
 
