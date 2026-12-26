@@ -77,6 +77,365 @@ export function roundRectPath(
     ctx.closePath();
 }
 
+/**
+ * 绘制方案 07 标志性的 45° 对角切角装甲板路径(左上 + 右下切角)。
+ * 调用方自行 fill() / stroke()。
+ */
+export function chamferRectPath(
+    ctx: Canvas2DContext,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    cut = 10,
+) {
+    const c = Math.max(0, Math.min(cut, w / 2, h / 2));
+    ctx.beginPath();
+    ctx.moveTo(x + c, y);
+    ctx.lineTo(x + w, y);
+    ctx.lineTo(x + w, y + h - c);
+    ctx.lineTo(x + w - c, y + h);
+    ctx.lineTo(x, y + h);
+    ctx.lineTo(x, y + c);
+    ctx.closePath();
+}
+
+// ============================================================================
+// 高可读统计图表原语(解决 24h/7d 曲线看不清最高点/最低点/均线的问题)
+// ============================================================================
+
+export interface ChartPoint {
+    label: string;
+    value: number;
+}
+
+export interface Detailed24hChartOptions {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    series: ChartPoint[];
+    lineColor: string;
+    areaColor: string;
+    peakColor: string;
+    lowColor: string;
+    avgColor: string;
+    gridColor: string;
+    labelBg: string;
+    mutedColor: string;
+    yMax?: number;
+    compact?: boolean;
+    emptyText?: string;
+}
+
+function computeNiceMax(v: number): number {
+    if (v <= 8) return 8;
+    if (v <= 16) return 16;
+    if (v <= 24) return 24;
+    if (v <= 32) return 32;
+    if (v <= 48) return 48;
+    if (v <= 64) return 64;
+    if (v <= 100) return 100;
+    if (v <= 160) return 160;
+    return Math.ceil(v / 40) * 40;
+}
+
+/**
+ * 绘制带 Y 轴刻度、虚线均值线、▲最高点气泡(数值+时刻)、▼最低点气泡(数值+时刻) 与均匀 X 刻度的 24h 曲线。
+ */
+export function drawDetailed24hChart(
+    ctx: Canvas2DContext,
+    opts: Detailed24hChartOptions,
+): void {
+    const { x, y, w, h, series, compact = false } = opts;
+    if (series.length === 0) {
+        ctx.save();
+        ctx.font = buildCanvasFont(CANVAS_FONT.size.sm, CANVAS_FONT.weight.normal, 'sans');
+        ctx.fillStyle = opts.mutedColor;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(opts.emptyText ?? '暂无趋势数据', x + w / 2, y + h / 2);
+        ctx.restore();
+        return;
+    }
+
+    const padL = compact ? 24 : 32;
+    const padR = compact ? 8 : 12;
+    const padT = compact ? 20 : 24;
+    const padB = compact ? 18 : 22;
+    const cx = x + padL;
+    const cy = y + padT;
+    const cw = Math.max(20, w - padL - padR);
+    const ch = Math.max(20, h - padT - padB);
+
+    const maxRaw = Math.max(...series.map((p) => p.value), 1);
+    const yMax = opts.yMax && opts.yMax > 0 ? Math.max(opts.yMax, maxRaw) : computeNiceMax(maxRaw * 1.12);
+    const avg = Math.round(series.reduce((sum, p) => sum + p.value, 0) / series.length);
+
+    const toX = (i: number) => cx + (series.length === 1 ? cw / 2 : (i / (series.length - 1)) * cw);
+    const toY = (v: number) => cy + ch - (v / yMax) * ch;
+
+    let peakIdx = 0;
+    let lowIdx = 0;
+    series.forEach((p, i) => {
+        if (p.value > series[peakIdx].value) peakIdx = i;
+        if (p.value < series[lowIdx].value) lowIdx = i;
+    });
+
+    ctx.save();
+    // Y 轴刻度与水平网格
+    const yFont = buildCanvasFont(compact ? 9 : 10, CANVAS_FONT.weight.normal, 'mono');
+    ctx.font = yFont;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    const yTicks = [0, Math.round(yMax / 2), yMax];
+    yTicks.forEach((tv) => {
+        const ty = toY(tv);
+        ctx.strokeStyle = opts.gridColor;
+        ctx.lineWidth = tv === 0 ? 1.2 : 0.8;
+        ctx.setLineDash(tv === 0 ? [] : [3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(cx, ty);
+        ctx.lineTo(cx + cw, ty);
+        ctx.stroke();
+
+        ctx.fillStyle = opts.mutedColor;
+        ctx.fillText(`${tv}`, cx - 5, ty);
+    });
+    ctx.setLineDash([]);
+
+    // 面积 + 折线
+    const pts = series.map((p, i) => ({ x: toX(i), y: toY(p.value), label: p.label, value: p.value }));
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length; i++) {
+        ctx.lineTo(pts[i].x, pts[i].y);
+    }
+    ctx.lineTo(pts[pts.length - 1].x, cy + ch);
+    ctx.lineTo(pts[0].x, cy + ch);
+    ctx.closePath();
+    ctx.fillStyle = opts.areaColor;
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length; i++) {
+        ctx.lineTo(pts[i].x, pts[i].y);
+    }
+    ctx.strokeStyle = opts.lineColor;
+    ctx.lineWidth = compact ? 1.8 : 2.2;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.stroke();
+
+    // 均值参考虚线
+    const avgY = toY(avg);
+    ctx.strokeStyle = opts.avgColor;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([5, 3]);
+    ctx.beginPath();
+    ctx.moveTo(cx, avgY);
+    ctx.lineTo(cx + cw, avgY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    const avgTxt = `均${avg}`;
+    ctx.font = buildCanvasFont(compact ? 8 : 9, CANVAS_FONT.weight.bold, 'mono');
+    const avgTw = ctx.measureText(avgTxt).width;
+    const avgBw = avgTw + 6;
+    const avgBh = compact ? 12 : 14;
+    const avgBx = cx + cw - avgBw - 1;
+    const avgBy = Math.max(cy, avgY - avgBh - 2);
+    roundRectPath(ctx, avgBx, avgBy, avgBw, avgBh, 2);
+    ctx.fillStyle = colorWithAlpha(opts.labelBg, 0.88);
+    ctx.fill();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = opts.avgColor;
+    ctx.fillText(avgTxt, avgBx + avgBw / 2, avgBy + avgBh / 2);
+
+    // 峰谷引线气泡 (防溢出左右裁剪)
+    const drawCallout = (pt: { x: number; y: number; label: string; value: number }, prefix: string, color: string, above: boolean) => {
+        ctx.strokeStyle = colorWithAlpha(color, 0.35);
+        ctx.lineWidth = 1;
+        ctx.setLineDash([2, 2]);
+        ctx.beginPath();
+        ctx.moveTo(pt.x, cy);
+        ctx.lineTo(pt.x, cy + ch);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, compact ? 3.2 : 4.2, 0, Math.PI * 2);
+        ctx.fillStyle = color;
+        ctx.fill();
+        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = opts.labelBg;
+        ctx.stroke();
+
+        const txt = `${prefix}${pt.value} ${pt.label}`;
+        ctx.font = buildCanvasFont(compact ? 8 : 9, CANVAS_FONT.weight.bold, 'mono');
+        const tw = ctx.measureText(txt).width;
+        const bw = tw + 8;
+        const bh = compact ? 14 : 16;
+        const bx = Math.max(cx + 1, Math.min(cx + cw - bw - 1, pt.x - bw / 2));
+        const by = above
+            ? Math.max(y + 1, pt.y - bh - 6)
+            : Math.min(cy + ch - bh - 1, pt.y + 6);
+
+        roundRectPath(ctx, bx, by, bw, bh, 3);
+        ctx.fillStyle = opts.labelBg;
+        ctx.fill();
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = color;
+        ctx.stroke();
+
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = color;
+        ctx.fillText(txt, bx + bw / 2, by + bh / 2);
+    };
+
+    if (lowIdx !== peakIdx) {
+        drawCallout(pts[lowIdx], '▼', opts.lowColor, false);
+    }
+    drawCallout(pts[peakIdx], '▲', opts.peakColor, true);
+
+    // X 轴均匀时间刻度
+    ctx.font = buildCanvasFont(compact ? 8 : 9, CANVAS_FONT.weight.normal, 'mono');
+    ctx.fillStyle = opts.mutedColor;
+    ctx.textBaseline = 'middle';
+    const xStep = series.length >= 16 ? 4 : series.length >= 8 ? 2 : 1;
+    series.forEach((p, i) => {
+        if (i !== 0 && i !== series.length - 1 && i % xStep !== 0) return;
+        ctx.textAlign = i === 0 ? 'left' : i === series.length - 1 ? 'right' : 'center';
+        ctx.fillText(p.label, pts[i].x, y + h - padB / 2);
+    });
+    ctx.restore();
+}
+
+export interface RangeBarDay {
+    label: string;
+    min: number;
+    avg: number;
+    max: number;
+}
+
+export interface DailyRange7dChartOptions {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    days: RangeBarDay[];
+    barColor: string;
+    peakColor: string;
+    dotColor: string;
+    dotStroke: string;
+    gridColor: string;
+    mutedColor: string;
+    yMax?: number;
+    compact?: boolean;
+    emptyText?: string;
+}
+
+/**
+ * 绘制近 7 日高低区间柱(Min→Max Range Bar + 日均圆点 + 日峰值标签 + 周最高高亮)。
+ * 当上游只提供单值日峰值时, min === avg === max 亦能清晰渲染为带数值柱条。
+ */
+export function drawDailyRange7dChart(
+    ctx: Canvas2DContext,
+    opts: DailyRange7dChartOptions,
+): void {
+    const { x, y, w, h, days, compact = false } = opts;
+    if (days.length === 0) {
+        ctx.save();
+        ctx.font = buildCanvasFont(CANVAS_FONT.size.sm, CANVAS_FONT.weight.normal, 'sans');
+        ctx.fillStyle = opts.mutedColor;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(opts.emptyText ?? '暂无7日数据', x + w / 2, y + h / 2);
+        ctx.restore();
+        return;
+    }
+
+    const padL = compact ? 22 : 28;
+    const padR = compact ? 4 : 8;
+    const padT = compact ? 18 : 22;
+    const padB = compact ? 18 : 22;
+    const cx = x + padL;
+    const cy = y + padT;
+    const cw = Math.max(20, w - padL - padR);
+    const ch = Math.max(20, h - padT - padB);
+
+    const maxRaw = Math.max(...days.map((d) => d.max), 1);
+    const yMax = opts.yMax && opts.yMax > 0 ? Math.max(opts.yMax, maxRaw) : computeNiceMax(maxRaw * 1.1);
+    const slotW = cw / days.length;
+    const barW = Math.max(compact ? 7 : 10, Math.min(22, slotW * 0.44));
+    const toY = (v: number) => cy + ch - (v / yMax) * ch;
+
+    let peakIdx = 0;
+    days.forEach((d, i) => {
+        if (d.max > days[peakIdx].max) peakIdx = i;
+    });
+
+    ctx.save();
+    ctx.font = buildCanvasFont(compact ? 8 : 9, CANVAS_FONT.weight.normal, 'mono');
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    [0, Math.round(yMax / 2), yMax].forEach((tv) => {
+        const ty = toY(tv);
+        ctx.strokeStyle = opts.gridColor;
+        ctx.lineWidth = tv === 0 ? 1.2 : 0.8;
+        ctx.setLineDash(tv === 0 ? [] : [2, 3]);
+        ctx.beginPath();
+        ctx.moveTo(cx, ty);
+        ctx.lineTo(cx + cw, ty);
+        ctx.stroke();
+        ctx.fillStyle = opts.mutedColor;
+        ctx.fillText(`${tv}`, cx - 4, ty);
+    });
+    ctx.setLineDash([]);
+
+    days.forEach((d, i) => {
+        const bxCenter = cx + slotW * i + slotW / 2;
+        const yTop = toY(d.max);
+        const yBot = d.min === d.max ? cy + ch : toY(d.min);
+        const yAvg = toY(d.avg);
+        const bh = Math.max(3, yBot - yTop);
+        const isPeak = i === peakIdx;
+        const col = isPeak ? opts.peakColor : opts.barColor;
+
+        roundRectPath(ctx, bxCenter - barW / 2, yTop, barW, bh, 2);
+        ctx.fillStyle = colorWithAlpha(col, isPeak ? 0.86 : 0.52);
+        ctx.fill();
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        // 日均圆点
+        ctx.beginPath();
+        ctx.arc(bxCenter, yAvg, compact ? 2.4 : 3.2, 0, Math.PI * 2);
+        ctx.fillStyle = opts.dotColor;
+        ctx.fill();
+        ctx.strokeStyle = opts.dotStroke;
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+
+        // 顶部日峰值数值
+        ctx.font = buildCanvasFont(compact ? 8 : 9, isPeak ? CANVAS_FONT.weight.bold : CANVAS_FONT.weight.normal, 'mono');
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'bottom';
+        ctx.fillStyle = isPeak ? opts.peakColor : opts.mutedColor;
+        ctx.fillText(`${d.max}`, bxCenter, yTop - 2);
+
+        // 底部日期标签
+        ctx.font = buildCanvasFont(compact ? 7.5 : 8.5, CANVAS_FONT.weight.normal, 'mono');
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = isPeak ? opts.peakColor : opts.mutedColor;
+        ctx.fillText(d.label, bxCenter, y + h - padB / 2);
+    });
+    ctx.restore();
+}
+
 export interface TextSegment {
     text: string;
     color: string;

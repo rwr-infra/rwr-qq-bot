@@ -3,74 +3,94 @@ import { Canvas2DContext } from '../../../services/canvasBackend';
 import { BaseCanvas, CanvasSize } from '../../../services/baseCanvas';
 import { buildCanvasFont, CANVAS_FONT } from '../../../services/canvasFonts';
 import {
-    roundRectPath,
+    chamferRectPath,
+    colorWithAlpha,
+    drawDailyRange7dChart,
+    drawDetailed24hChart,
     drawSegments,
-    drawFitText,
-    drawSparklineAxisLabels,
+    RangeBarDay,
     TextSegment,
+    truncate,
 } from '../../../services/canvasHelpers';
 import {
+    CANVAS_CHAMFER,
     CANVAS_COLORS,
-    CANVAS_RADIUS,
     CANVAS_SPACE,
 } from '../../../services/canvasTheme';
 import {
     CANVAS_MAX_WIDTH,
+    CANVAS_RAIL_W,
     renderCard,
+    renderEmptyCard,
     renderKpiCard,
-    renderPageTitle,
     renderSectionHeader,
+    renderTelemetryRail,
 } from '../../../services/canvasLayout';
 import {
     IAnalysisData,
     IAnalyticsViewData,
     IServerAnalyticsSummary,
 } from '../types/types';
-import { getCountColor } from '../utils/utils';
 
 // ============================================================================
-// 布局常量(统一走设计 token, 见 src/services/canvasTheme.ts / canvasLayout.ts)
+// 方案 07 布局常量 (G&K Cyber Tactical — 固定 880 宽 + 左侧 28px 遥测轨)
 // ============================================================================
 const WIDTH = CANVAS_MAX_WIDTH;
-const PAD = CANVAS_SPACE[6];
-const CONTENT_W = WIDTH - PAD * 2;
+const CONTENT_X = CANVAS_RAIL_W + CANVAS_SPACE[5];
+const CONTENT_W = WIDTH - CONTENT_X - CANVAS_SPACE[6];
+const PAD_TOP = CANVAS_SPACE[6];
 
-const TITLE_H = 56;
-
-const KPI_GAP = CANVAS_SPACE[4];
-const KPI_COUNT = 4;
-const KPI_CARD_W = (CONTENT_W - KPI_GAP * (KPI_COUNT - 1)) / KPI_COUNT;
-const KPI_CARD_H = 96;
-
-const TREND_GAP = CANVAS_SPACE[4];
-const TREND_CARD_W = (CONTENT_W - TREND_GAP) / 2;
-const TREND_H = 132;
-
+const HEADER_H = 82;
 const SECTION_HEADER_H = 40;
 const SECTION_GAP = CANVAS_SPACE[4];
 
-const RANK_ROW_H = 30;
-const RANK_MAX = 15;
+const KPI_COUNT = 4;
+const KPI_GAP = CANVAS_SPACE[3];
+const KPI_CARD_W = (CONTENT_W - KPI_GAP * (KPI_COUNT - 1)) / KPI_COUNT;
+const KPI_CARD_H = 94;
 
-const GRID_GAP = CANVAS_SPACE[4];
-const GRID_COLS = 2;
-const GRID_CARD_W = (CONTENT_W - GRID_GAP * (GRID_COLS - 1)) / GRID_COLS;
-const GRID_CARD_H = 140;
-const GRID_MAX = 10;
+const GLOBAL_CHART_GAP = CANVAS_SPACE[3];
+const GLOBAL_LEFT_W = Math.round((CONTENT_W - GLOBAL_CHART_GAP) * 0.62);
+const GLOBAL_RIGHT_W = CONTENT_W - GLOBAL_CHART_GAP - GLOBAL_LEFT_W;
+const GLOBAL_CHART_CARD_H = 196;
 
-const EMPTY_HINT_H = 30;
+const SERVER_MAX = 10;
+const SERVER_ROW_H = 120;
+const SERVER_ROW_GAP = 10;
+const SERVER_PAD_X = 14;
+const SERVER_COL_GAP = 12;
+const SERVER_LEFT_W = 176;
+const SERVER_REMAIN_W =
+    CONTENT_W - SERVER_PAD_X * 2 - SERVER_LEFT_W - SERVER_COL_GAP * 2;
+const SERVER_MID_W = Math.round(SERVER_REMAIN_W * 0.58);
+const SERVER_RIGHT_W = SERVER_REMAIN_W - SERVER_MID_W;
+const SERVER_CHART_H = 92;
 
+const EMPTY_CARD_H = 56;
 const FOOTER_H = 40;
 
 const TITLE_TEXT = '服务器统计总览';
+const RAIL_TOP_LABEL = 'ANALYTICS // #a';
+const RAIL_BOTTOM_LABEL = '24H + 7D TELEMETRY';
+
+interface GlobalMetrics {
+    peak24h: number | null;
+    peak24hPoint: IAnalysisData | null;
+    low24hPoint: IAnalysisData | null;
+    avg24: number | null;
+    peak7d: number | null;
+    peak7dPoint: IAnalysisData | null;
+    avg7: number | null;
+    latest: number | null;
+}
 
 /**
- * 服务器统计总览画布 — 卡片式多段布局(固定 880 宽):
- *   段一 KPI 概要: 24h峰值 / 7日峰值 / 当前在线 / 活跃服务器
- *   段二 全局历史趋势: 近24小时 + 近7日 双 sparkline
- *   段三 服务器活跃排行: 按峰值降序的横向条形
- *   段四 各服务器24h趋势: 2 列卡片(迷你 sparkline + 峰值/当前/均值)
- *   段五 页脚
+ * 服务器统计总览画布 (#a) — 方案 07 G&K Cyber Tactical 布局:
+ *   - 左侧 28px 竖排遥测轨
+ *   - 琥珀金眉标页头 + 7D 峰值切角徽章 + 分隔线
+ *   - 4 张切角 KPI 装甲卡 (24H 最高 / 24H 最低 / 24H·7D 均值 / 7D 最高峰值)
+ *   - 全局双主图并列 (62% 详细 24H 逐时曲线 + 38% 近 7 日高低区间柱)
+ *   - 单服 24h + 7d 同屏联合对照装甲板行 (最多 10 服，按 24H 峰值降序)
  */
 export class AnalyticsCanvas extends BaseCanvas {
     view: IAnalyticsViewData;
@@ -84,250 +104,315 @@ export class AnalyticsCanvas extends BaseCanvas {
         this.fileName = fileName;
     }
 
-    private shownServers(): IServerAnalyticsSummary[] {
-        return this.view.servers.slice(0, GRID_MAX);
+    // ------------------------------------------------------------------
+    // 数值归一化辅助 (防 fixture 缺失 peak7d 等字段导致 undefined)
+    // ------------------------------------------------------------------
+    private isFiniteNumber(value: number | null | undefined): value is number {
+        return typeof value === 'number' && Number.isFinite(value);
+    }
+
+    private findExtremePoint(
+        series: IAnalysisData[],
+        mode: 'max' | 'min',
+    ): IAnalysisData | null {
+        if (series.length === 0) {
+            return null;
+        }
+        let target = series[0];
+        for (let i = 1; i < series.length; i++) {
+            const cur = series[i];
+            const replace =
+                mode === 'max'
+                    ? cur.count > target.count
+                    : cur.count < target.count;
+            if (replace) {
+                target = cur;
+            }
+        }
+        return target;
+    }
+
+    private computeAvg(series: IAnalysisData[]): number | null {
+        if (series.length === 0) {
+            return null;
+        }
+        const sum = series.reduce((acc, item) => acc + item.count, 0);
+        return Math.round(sum / series.length);
+    }
+
+    private resolveSafePeak(
+        declared: number | null | undefined,
+        series: IAnalysisData[],
+    ): number | null {
+        const extreme = this.findExtremePoint(series, 'max');
+        const hasDeclared = this.isFiniteNumber(declared);
+        if (hasDeclared && extreme) {
+            return Math.max(declared, extreme.count);
+        }
+        if (hasDeclared) {
+            return declared;
+        }
+        return extreme ? extreme.count : null;
+    }
+
+    private toRangeDays(series: IAnalysisData[]): RangeBarDay[] {
+        return series.map((d) => ({
+            label: d.date,
+            min: d.count,
+            avg: d.count,
+            max: d.count,
+        }));
+    }
+
+    private formatNum(value: number | null): string {
+        return value === null ? '—' : `${value}`;
+    }
+
+    private computeGlobalMetrics(): GlobalMetrics {
+        const { trend, series7d } = this.view;
+        const series24h = trend.series24h ?? [];
+        const safeSeries7d = series7d ?? [];
+
+        const peak24hPoint = this.findExtremePoint(series24h, 'max');
+        const low24hPoint = this.findExtremePoint(series24h, 'min');
+        const peak7dPoint = this.findExtremePoint(safeSeries7d, 'max');
+
+        const latest = this.isFiniteNumber(trend.latest)
+            ? trend.latest
+            : series24h.length > 0
+              ? series24h[series24h.length - 1].count
+              : null;
+
+        return {
+            peak24h: this.resolveSafePeak(trend.peak24h, series24h),
+            peak24hPoint,
+            low24hPoint,
+            avg24: this.computeAvg(series24h),
+            peak7d: this.resolveSafePeak(trend.peak7d, safeSeries7d),
+            peak7dPoint,
+            avg7: this.computeAvg(safeSeries7d),
+            latest,
+        };
+    }
+
+    private getSortedServers(): IServerAnalyticsSummary[] {
+        return [...this.view.servers]
+            .sort((a, b) => {
+                const peakA = this.resolveSafePeak(a.peak, a.series ?? []) ?? -1;
+                const peakB = this.resolveSafePeak(b.peak, b.series ?? []) ?? -1;
+                return peakB - peakA;
+            })
+            .slice(0, SERVER_MAX);
     }
 
     private computeHeight(): number {
-        let h = PAD + TITLE_H + KPI_CARD_H + SECTION_GAP;
+        let h = PAD_TOP + HEADER_H + SECTION_GAP;
+        h += KPI_CARD_H + SECTION_GAP;
+        h += SECTION_HEADER_H + GLOBAL_CHART_CARD_H + SECTION_GAP;
 
-        // 趋势段恒展示(无数据时卡片内显示占位文案)
-        h += SECTION_HEADER_H + TREND_H + SECTION_GAP;
-
-        // 活跃排行段
         h += SECTION_HEADER_H;
-        if (this.view.servers.length > 0) {
-            const rankRows = Math.min(this.view.servers.length, RANK_MAX);
-            h += rankRows * RANK_ROW_H + SECTION_GAP;
+        const shownCount = Math.min(this.view.servers.length, SERVER_MAX);
+        if (shownCount > 0) {
+            h +=
+                shownCount * SERVER_ROW_H +
+                (shownCount - 1) * SERVER_ROW_GAP +
+                SECTION_GAP;
         } else {
-            h += EMPTY_HINT_H + SECTION_GAP;
+            h += EMPTY_CARD_H + SECTION_GAP;
         }
-
-        // 各服务器趋势卡片段(24h + 近7日 两段并列)
-        const gridSectionH = (): number => {
-            let sh = SECTION_HEADER_H;
-            if (this.view.servers.length > 0) {
-                const shown = this.shownServers().length;
-                const rows = Math.ceil(shown / GRID_COLS);
-                sh += rows * GRID_CARD_H + (rows - 1) * GRID_GAP + SECTION_GAP;
-            } else {
-                sh += EMPTY_HINT_H + SECTION_GAP;
-            }
-            return sh;
-        };
-        h += gridSectionH() * 2;
 
         h += FOOTER_H;
         return h;
     }
 
     // ------------------------------------------------------------------
-    // 通用绘制辅助
+    // 段一: 眉标页头 + 切角金徽章 + 分隔线
     // ------------------------------------------------------------------
-    private kpiValue(v: number | null): string {
-        return v === null || v === undefined ? '—' : `${v}`;
-    }
+    private renderHeader(
+        ctx: Canvas2DContext,
+        y: number,
+        metrics: GlobalMetrics,
+    ): number {
+        ctx.save();
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
 
-    private renderEmptyHint(ctx: Canvas2DContext, y: number, text: string): number {
-        renderCard(ctx, PAD, y, CONTENT_W, EMPTY_HINT_H, {
-            radius: CANVAS_RADIUS.sm,
-        });
+        // 琥珀金眉标短条 + 战术标识
+        ctx.fillStyle = CANVAS_COLORS.AMBER_500;
+        ctx.fillRect(CONTENT_X, y + 6, 20, 2);
 
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
+        ctx.font = buildCanvasFont(8.5, CANVAS_FONT.weight.bold, 'mono');
+        ctx.fillStyle = CANVAS_COLORS.AMBER_500;
+        ctx.fillText('G&K // TELEMETRY OVERVIEW', CONTENT_X + 26, y + 1);
+
+        // 主标题
         ctx.font = buildCanvasFont(
+            CANVAS_FONT.size['2xl'],
+            CANVAS_FONT.weight.bold,
+            'sans',
+        );
+        ctx.fillStyle = CANVAS_COLORS.TEXT;
+        ctx.fillText(TITLE_TEXT, CONTENT_X, y + 16);
+
+        // 副标题 (活跃数 + 更新时间)
+        const labelFont = buildCanvasFont(
             CANVAS_FONT.size.sm,
             CANVAS_FONT.weight.normal,
             'sans',
         );
-        ctx.fillStyle = CANVAS_COLORS.TEXT_MUTED;
-        ctx.fillText(text, WIDTH / 2, y + EMPTY_HINT_H / 2);
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'top';
-
-        return y + EMPTY_HINT_H + SECTION_GAP;
-    }
-
-    /**
-     * 在指定矩形内绘制面积折线 sparkline。
-     * showLabels 为 true 时绘制首/尾/峰值刻度(用于大趋势卡)。
-     */
-    private drawSparkline(
-        ctx: Canvas2DContext,
-        x: number,
-        y: number,
-        w: number,
-        h: number,
-        series: IAnalysisData[],
-        showLabels: boolean,
-    ) {
-        const labelH = showLabels ? 16 : 0;
-        const chartTop = y;
-        const baseline = y + h - labelH;
-        const chartH = baseline - chartTop;
-
-        if (series.length === 0) {
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            ctx.font = buildCanvasFont(
-                CANVAS_FONT.size.sm,
-                CANVAS_FONT.weight.normal,
-                'sans',
-            );
-            ctx.fillStyle = CANVAS_COLORS.TEXT_MUTED;
-            ctx.fillText('暂无趋势数据', x + w / 2, chartTop + chartH / 2);
-            ctx.textAlign = 'left';
-            ctx.textBaseline = 'top';
-            return;
-        }
-
-        const maxCount = Math.max(1, ...series.map((d) => d.count));
-        const n = series.length;
-        const points = series.map((d, i) => {
-            const px = n === 1 ? x + w / 2 : x + (i / (n - 1)) * w;
-            const py = baseline - (d.count / maxCount) * chartH;
-            return { x: px, y: py, count: d.count, date: d.date };
-        });
-
-        // 基线
-        ctx.strokeStyle = CANVAS_COLORS.LINE_WEAK;
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(x, baseline);
-        ctx.lineTo(x + w, baseline);
-        ctx.stroke();
-
-        // 面积填充
-        ctx.beginPath();
-        points.forEach((p, i) =>
-            i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y),
-        );
-        ctx.lineTo(points[n - 1].x, baseline);
-        ctx.lineTo(points[0].x, baseline);
-        ctx.closePath();
-        ctx.fillStyle = CANVAS_COLORS.AREA_ACCENT;
-        ctx.fill();
-
-        // 折线
-        ctx.beginPath();
-        points.forEach((p, i) =>
-            i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y),
-        );
-        ctx.strokeStyle = CANVAS_COLORS.AMBER_500;
-        ctx.lineWidth = 2;
-        ctx.stroke();
-
-        // 峰值点高亮
-        let peakIdx = 0;
-        points.forEach((p, i) => {
-            if (p.count > points[peakIdx].count) {
-                peakIdx = i;
-            }
-        });
-        const peak = points[peakIdx];
-        ctx.beginPath();
-        ctx.arc(peak.x, peak.y, 3.5, 0, Math.PI * 2);
-        ctx.fillStyle = CANVAS_COLORS.VALUE;
-        ctx.fill();
-
-        if (!showLabels) {
-            return;
-        }
-
-        // 刻度(首 / 峰值 / 尾) —— 峰值标签做像素级防重叠
-        ctx.textBaseline = 'middle';
-        const labelY = baseline + labelH / 2 + 1;
-        drawSparklineAxisLabels(ctx, {
-            x,
-            w,
-            labelY,
-            startLabel: series[0].date,
-            endLabel: series[n - 1].date,
-            peakLabel: peakIdx > 0 && peakIdx < n - 1 ? peak.date : null,
-            peakX: peak.x,
-            mutedColor: CANVAS_COLORS.TEXT_MUTED,
-            peakColor: CANVAS_COLORS.VALUE,
-            font: buildCanvasFont(
-                CANVAS_FONT.size.xs,
-                CANVAS_FONT.weight.normal,
-                'mono',
-            ),
-        });
-
-        ctx.textBaseline = 'top';
-    }
-
-    // ------------------------------------------------------------------
-    // 段一: 标题 + KPI
-    // ------------------------------------------------------------------
-    private renderTitle(ctx: Canvas2DContext, y: number): number {
-        const labelFont = buildCanvasFont(
-            CANVAS_FONT.size.base,
-            CANVAS_FONT.weight.normal,
-            'sans',
-        );
-        const valueFont = buildCanvasFont(
-            CANVAS_FONT.size.base,
+        const monoFont = buildCanvasFont(
+            CANVAS_FONT.size.sm,
             CANVAS_FONT.weight.bold,
             'mono',
         );
         const updatedText = this.view.lastUpdateTime
-            ? `更新于 ${dayjs(this.view.lastUpdateTime).format('HH:mm')}`
+            ? `更新于 ${dayjs(this.view.lastUpdateTime).format('YYYY-MM-DD HH:mm')}`
             : '暂无采集数据';
-        return renderPageTitle(
+
+        drawSegments(
             ctx,
-            PAD,
-            y,
-            TITLE_TEXT,
+            CONTENT_X,
+            y + 54,
             [
+                { text: '活跃 ', color: CANVAS_COLORS.TEXT_MUTED, font: labelFont },
                 {
-                    text: `${this.view.servers.length}`,
-                    color: CANVAS_COLORS.TEXT,
-                    font: valueFont,
+                    text: `${this.view.activeCount}`,
+                    color: CANVAS_COLORS.SUCCESS,
+                    font: monoFont,
                 },
-                { text: ' 服务器  ·  ', color: CANVAS_COLORS.TEXT_MUTED, font: labelFont },
-                { text: updatedText, color: CANVAS_COLORS.TEXT_MUTED, font: labelFont },
+                {
+                    text: ` / ${this.view.servers.length}`,
+                    color: CANVAS_COLORS.TEXT_MUTED,
+                    font: monoFont,
+                },
+                {
+                    text: ` 服  ·  ${updatedText}`,
+                    color: CANVAS_COLORS.TEXT_MUTED,
+                    font: labelFont,
+                },
             ],
-            { rightX: WIDTH - PAD },
+            'left',
         );
+
+        // 右侧切角琥珀金徽章 (7D 峰值 / 趋势差值)
+        const badgeSegments: TextSegment[] = [
+            {
+                text: `${this.formatNum(metrics.peak7d)}`,
+                color: CANVAS_COLORS.AMBER_500,
+                font: buildCanvasFont(13, CANVAS_FONT.weight.bold, 'mono'),
+            },
+        ];
+        if (metrics.peak7d !== null) {
+            badgeSegments.push({
+                text: ' 人',
+                color: CANVAS_COLORS.AMBER_400,
+                font: buildCanvasFont(9, CANVAS_FONT.weight.bold, 'sans'),
+            });
+        }
+        if (metrics.peak7dPoint) {
+            badgeSegments.push({
+                text: `  @${metrics.peak7dPoint.date}`,
+                color: CANVAS_COLORS.TEXT_MUTED,
+                font: buildCanvasFont(9, CANVAS_FONT.weight.normal, 'mono'),
+            });
+        } else if (metrics.avg24 !== null && metrics.latest !== null) {
+            const delta = metrics.latest - metrics.avg24;
+            const sign = delta >= 0 ? '+' : '';
+            badgeSegments.push({
+                text: `  较均 ${sign}${delta}`,
+                color:
+                    delta >= 0 ? CANVAS_COLORS.SUCCESS : CANVAS_COLORS.INFO,
+                font: buildCanvasFont(9, CANVAS_FONT.weight.bold, 'mono'),
+            });
+        }
+
+        const badgeTitle = '7D 最高峰值';
+        ctx.font = buildCanvasFont(8, CANVAS_FONT.weight.bold, 'mono');
+        const titleW = ctx.measureText(badgeTitle).width;
+        const valW = badgeSegments.reduce((acc, seg) => {
+            ctx.font = seg.font;
+            return acc + ctx.measureText(seg.text).width;
+        }, 0);
+
+        const badgeW = Math.max(122, Math.ceil(Math.max(titleW, valW)) + 28);
+        const badgeH = 40;
+        const badgeX = CONTENT_X + CONTENT_W - badgeW;
+        const badgeY = y + 14;
+
+        chamferRectPath(ctx, badgeX, badgeY, badgeW, badgeH, CANVAS_CHAMFER.sm);
+        ctx.fillStyle = colorWithAlpha(CANVAS_COLORS.AMBER_500, 0.12);
+        ctx.fill();
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = CANVAS_COLORS.BORDER_ACCENT;
+        ctx.stroke();
+
+        ctx.fillStyle = CANVAS_COLORS.AMBER_500;
+        ctx.fillRect(badgeX + 10, badgeY + 9, 2, badgeH - 18);
+
+        ctx.font = buildCanvasFont(8, CANVAS_FONT.weight.bold, 'mono');
+        ctx.fillStyle = CANVAS_COLORS.TEXT_MUTED;
+        ctx.fillText(badgeTitle, badgeX + 18, badgeY + 6);
+
+        ctx.textBaseline = 'top';
+        drawSegments(ctx, badgeX + 18, badgeY + 19, badgeSegments, 'left');
+
+        // 底部分隔线 + 左侧 112px 金色高亮
+        const dividerY = y + HEADER_H;
+        ctx.fillStyle = CANVAS_COLORS.BORDER_WEAK;
+        ctx.fillRect(CONTENT_X, dividerY, CONTENT_W, 1);
+        ctx.fillStyle = CANVAS_COLORS.AMBER_500;
+        ctx.fillRect(CONTENT_X, dividerY - 1, 112, 2);
+
+        ctx.restore();
+        return y + HEADER_H + SECTION_GAP;
     }
 
-    private renderKpiRow(ctx: Canvas2DContext, y: number): number {
-        const { trend } = this.view;
-
+    // ------------------------------------------------------------------
+    // 段二: 4 张切角 KPI 装甲卡
+    // ------------------------------------------------------------------
+    private renderKpiRow(
+        ctx: Canvas2DContext,
+        y: number,
+        metrics: GlobalMetrics,
+    ): number {
         const kpis = [
             {
-                label: '24小时峰值',
-                value: this.kpiValue(trend.peak24h),
-                valueColor: CANVAS_COLORS.VALUE,
-                sub: '近24h在线最高',
+                label: '24H 最高点',
+                value: this.formatNum(metrics.peak24h),
+                valueColor: CANVAS_COLORS.DANGER,
+                sub: metrics.peak24hPoint
+                    ? `▲ ${metrics.peak24hPoint.date}`
+                    : '暂无24h数据',
             },
             {
-                label: '7日峰值',
-                value: this.kpiValue(trend.peak7d),
-                valueColor: CANVAS_COLORS.VALUE,
-                sub: '近7日在线最高',
+                label: '24H 最低点',
+                value: metrics.low24hPoint
+                    ? `${metrics.low24hPoint.count}`
+                    : '—',
+                valueColor: CANVAS_COLORS.INFO,
+                sub: metrics.low24hPoint
+                    ? `▼ ${metrics.low24hPoint.date}`
+                    : '暂无24h数据',
             },
             {
-                label: '当前在线',
-                value: this.kpiValue(trend.latest),
-                valueColor:
-                    trend.latest !== null
-                        ? CANVAS_COLORS.AMBER_500
-                        : CANVAS_COLORS.TEXT,
-                sub: '最近一次采集',
-            },
-            {
-                label: '活跃服务器',
-                value: `${this.view.activeCount}`,
+                label: '24H / 7D 均值',
+                value: `${this.formatNum(metrics.avg24)}/${this.formatNum(metrics.avg7)}`,
                 valueColor: CANVAS_COLORS.TEXT,
-                sub: `共 ${this.view.servers.length} 个`,
+                sub: `在线 ${this.formatNum(metrics.latest)} 人`,
+            },
+            {
+                label: '7D 最高峰值',
+                value: this.formatNum(metrics.peak7d),
+                valueColor: CANVAS_COLORS.AMBER_500,
+                sub: metrics.peak7dPoint
+                    ? `峰值日 ${metrics.peak7dPoint.date}`
+                    : '暂无7日数据',
             },
         ];
 
         kpis.forEach((kpi, idx) => {
             renderKpiCard(ctx, {
-                x: PAD + idx * (KPI_CARD_W + KPI_GAP),
+                x: CONTENT_X + idx * (KPI_CARD_W + KPI_GAP),
                 y,
                 w: KPI_CARD_W,
                 h: KPI_CARD_H,
@@ -341,357 +426,407 @@ export class AnalyticsCanvas extends BaseCanvas {
         return y + KPI_CARD_H + SECTION_GAP;
     }
 
-    /** 取序列中峰值(最大 count)点的桶标签(24h 为「H时」, 7日 为「M/D」) */
-    private peakDateOf(series: IAnalysisData[]): string | null {
-        if (series.length === 0) {
-            return null;
-        }
-        let peak = series[0];
-        for (const d of series) {
-            if (d.count > peak.count) {
-                peak = d;
-            }
-        }
-        return peak.date;
-    }
-
     // ------------------------------------------------------------------
-    // 段二: 全局历史趋势(双 sparkline)
+    // 段三: 全局双主图并列 (62% 24H 逐时 + 38% 7D 区间)
     // ------------------------------------------------------------------
-    private renderTrendCard(
+    private renderGlobalChartsSection(
         ctx: Canvas2DContext,
-        x: number,
         y: number,
-        title: string,
-        peakLabel: string,
-        peak: number | null,
-        series: IAnalysisData[],
-        peakTimeText = '',
-    ) {
-        const cardH = TREND_H;
-        renderCard(ctx, x, y, TREND_CARD_W, cardH, { radius: CANVAS_RADIUS.md });
+        metrics: GlobalMetrics,
+    ): number {
+        y = renderSectionHeader(
+            ctx,
+            y,
+            '全局趋势监测',
+            '24H 逐时 · 7D 高低区间',
+            { x: CONTENT_X, rightX: CONTENT_X + CONTENT_W },
+        );
 
-        const innerX = x + CANVAS_SPACE[4];
+        const series24h = this.view.trend.series24h ?? [];
+        const series7d = this.view.series7d ?? [];
 
-        ctx.textBaseline = 'top';
+        // 左卡: 全局近 24 小时逐时趋势
+        const leftX = CONTENT_X;
+        renderCard(ctx, leftX, y, GLOBAL_LEFT_W, GLOBAL_CHART_CARD_H, {
+            radius: CANVAS_CHAMFER.md,
+        });
+
+        ctx.save();
         ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
         ctx.font = buildCanvasFont(
             CANVAS_FONT.size.base,
             CANVAS_FONT.weight.bold,
             'sans',
         );
         ctx.fillStyle = CANVAS_COLORS.TEXT;
-        ctx.fillText(title, innerX, y + 12);
+        ctx.fillText('全局近 24 小时逐时趋势', leftX + 14, y + 11);
 
-        if (peak !== null) {
-            const segments: TextSegment[] = [
-                {
-                    text: `${peakLabel} `,
-                    color: CANVAS_COLORS.TEXT_MUTED,
-                    font: buildCanvasFont(
-                        CANVAS_FONT.size.sm,
-                        CANVAS_FONT.weight.normal,
-                        'sans',
-                    ),
-                },
-                {
-                    text: `${peak}人`,
-                    color: CANVAS_COLORS.VALUE,
-                    font: buildCanvasFont(
-                        CANVAS_FONT.size.base,
-                        CANVAS_FONT.weight.bold,
-                        'mono',
-                    ),
-                },
-            ];
-            if (peakTimeText) {
-                segments.push({
-                    text: ` @${peakTimeText}`,
-                    color: CANVAS_COLORS.TEXT_MUTED,
-                    font: buildCanvasFont(
-                        CANVAS_FONT.size.sm,
-                        CANVAS_FONT.weight.normal,
-                        'sans',
-                    ),
-                });
-            }
-            drawSegments(ctx, x + TREND_CARD_W - CANVAS_SPACE[4], y + 12, segments, 'right');
-        }
-
-        this.drawSparkline(
-            ctx,
-            innerX,
-            y + 38,
-            TREND_CARD_W - CANVAS_SPACE[8],
-            cardH - 38 - 12,
-            series,
-            true,
-        );
-
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'top';
-    }
-
-    private renderTrendRow(ctx: Canvas2DContext, y: number): number {
-        y = renderSectionHeader(ctx, y, '全局在线趋势', '', {
-            x: PAD,
-            rightX: WIDTH - PAD,
-        });
-
-        const { trend, series7d } = this.view;
-        this.renderTrendCard(
-            ctx,
-            PAD,
-            y,
-            '近24小时',
-            '峰值',
-            trend.peak24h,
-            trend.series24h,
-            this.peakDateOf(trend.series24h) ?? '',
-        );
-        this.renderTrendCard(
-            ctx,
-            PAD + TREND_CARD_W + TREND_GAP,
-            y,
-            '近7日',
-            '峰值',
-            trend.peak7d,
-            series7d,
-            this.peakDateOf(series7d) ?? '',
-        );
-
-        return y + TREND_H + SECTION_GAP;
-    }
-
-    // ------------------------------------------------------------------
-    // 段三: 服务器活跃排行
-    // ------------------------------------------------------------------
-    private renderRankingSection(ctx: Canvas2DContext, y: number): number {
-        const total = this.view.servers.length;
-        const shown = Math.min(total, RANK_MAX);
-        const note = total > shown ? `其余 ${total - shown} 个未展示` : '';
-
-        y = renderSectionHeader(ctx, y, '服务器活跃排行', note, {
-            x: PAD,
-            rightX: WIDTH - PAD,
-        });
-
-        if (total === 0) {
-            return this.renderEmptyHint(
-                ctx,
-                y,
-                '暂无各服务器统计数据(请等待采集任务写入)',
-            );
-        }
-
-        const rankX = PAD;
-        const nameX = PAD + 32;
-        const nameMaxW = 226;
-        const barX = PAD + 272;
-        const valueRight = WIDTH - PAD;
-        const barMaxW = valueRight - 46 - barX;
-
-        const maxPeak = Math.max(
-            1,
-            ...this.view.servers.slice(0, shown).map((s) => s.peak),
-        );
-
-        this.view.servers.slice(0, shown).forEach((s, i) => {
-            const rowY = y + i * RANK_ROW_H;
-            const midY = rowY + RANK_ROW_H / 2;
-
-            ctx.textBaseline = 'middle';
-
-            // 名次
-            ctx.textAlign = 'left';
-            ctx.font = buildCanvasFont(
-                CANVAS_FONT.size.sm,
+        if (series24h.length > 0) {
+            const sumFont = buildCanvasFont(
+                9,
                 CANVAS_FONT.weight.bold,
                 'mono',
             );
-            ctx.fillStyle = i < 3 ? CANVAS_COLORS.VALUE : CANVAS_COLORS.TEXT_MUTED;
-            ctx.fillText(`${i + 1}`, rankX, midY);
-
-            // 服务器名
-            drawFitText(
-                ctx,
-                s.serverName,
-                nameX,
-                midY,
-                nameMaxW,
-                12,
+            const mutedFont = buildCanvasFont(
                 9,
-                CANVAS_COLORS.TEXT,
-                'left',
+                CANVAS_FONT.weight.normal,
                 'sans',
             );
+            const segs: TextSegment[] = [];
+            if (metrics.avg24 !== null) {
+                segs.push(
+                    { text: '均 ', color: CANVAS_COLORS.TEXT_MUTED, font: mutedFont },
+                    { text: `${metrics.avg24}`, color: CANVAS_COLORS.AMBER_400, font: sumFont },
+                );
+            }
+            if (metrics.peak24hPoint) {
+                segs.push({
+                    text: `  ▲${metrics.peak24hPoint.count}`,
+                    color: CANVAS_COLORS.DANGER,
+                    font: sumFont,
+                });
+            }
+            if (metrics.low24hPoint) {
+                segs.push({
+                    text: `  ▼${metrics.low24hPoint.count}`,
+                    color: CANVAS_COLORS.INFO,
+                    font: sumFont,
+                });
+            }
+            drawSegments(ctx, leftX + GLOBAL_LEFT_W - 14, y + 13, segs, 'right');
+        }
+        ctx.restore();
 
-            // 峰值条(轨道弱覆盖 + AMBER 填充)
-            const barH = 10;
-            const barY = midY - barH / 2;
-            ctx.fillStyle = CANVAS_COLORS.BG_OVERLAY_WEAK;
-            roundRectPath(ctx, barX, barY, barMaxW, barH, barH / 2);
-            ctx.fill();
-
-            const fillW = Math.max(2, (s.peak / maxPeak) * barMaxW);
-            ctx.fillStyle = CANVAS_COLORS.AMBER_500;
-            roundRectPath(ctx, barX, barY, fillW, barH, barH / 2);
-            ctx.fill();
-
-            // 峰值数字
-            ctx.textAlign = 'right';
-            ctx.font = buildCanvasFont(
-                CANVAS_FONT.size.sm,
-                CANVAS_FONT.weight.bold,
-                'mono',
-            );
-            ctx.fillStyle = CANVAS_COLORS.VALUE;
-            ctx.fillText(`${s.peak}`, valueRight, midY);
+        drawDetailed24hChart(ctx, {
+            x: leftX + 8,
+            y: y + 36,
+            w: GLOBAL_LEFT_W - 16,
+            h: GLOBAL_CHART_CARD_H - 44,
+            series: series24h.map((d) => ({ label: d.date, value: d.count })),
+            lineColor: CANVAS_COLORS.AMBER_500,
+            areaColor: CANVAS_COLORS.AREA_ACCENT,
+            peakColor: CANVAS_COLORS.DANGER,
+            lowColor: CANVAS_COLORS.INFO,
+            avgColor: CANVAS_COLORS.AMBER_400,
+            gridColor: CANVAS_COLORS.LINE_WEAK,
+            labelBg: CANVAS_COLORS.LABEL_BG,
+            mutedColor: CANVAS_COLORS.TEXT_MUTED,
+            emptyText: '暂无 24H 逐时趋势数据',
         });
 
-        ctx.textBaseline = 'top';
+        // 右卡: 全局近 7 日高低区间
+        const rightX = leftX + GLOBAL_LEFT_W + GLOBAL_CHART_GAP;
+        renderCard(ctx, rightX, y, GLOBAL_RIGHT_W, GLOBAL_CHART_CARD_H, {
+            radius: CANVAS_CHAMFER.md,
+        });
+
+        ctx.save();
         ctx.textAlign = 'left';
-        return y + shown * RANK_ROW_H + SECTION_GAP;
-    }
+        ctx.textBaseline = 'top';
+        ctx.font = buildCanvasFont(
+            CANVAS_FONT.size.base,
+            CANVAS_FONT.weight.bold,
+            'sans',
+        );
+        ctx.fillStyle = CANVAS_COLORS.TEXT;
+        ctx.fillText('全局近 7 日高低区间', rightX + 14, y + 11);
 
-    // ------------------------------------------------------------------
-    // 段四 / 段五: 各服务器趋势卡片(2 列网格), 24h 与 近7日 各占一段
-    // ------------------------------------------------------------------
-    private renderServerGridSection(
-        ctx: Canvas2DContext,
-        y: number,
-        title: string,
-        mode: '24h' | '7d',
-    ): number {
-        const total = this.view.servers.length;
-        const shown = this.shownServers();
-        const note = total > shown.length ? `其余 ${total - shown.length} 个已隐藏` : '';
-
-        y = renderSectionHeader(ctx, y, title, note, {
-            x: PAD,
-            rightX: WIDTH - PAD,
-        });
-
-        if (total === 0) {
-            return this.renderEmptyHint(
+        if (metrics.peak7d !== null) {
+            const segs: TextSegment[] = [
+                {
+                    text: '峰 ',
+                    color: CANVAS_COLORS.TEXT_MUTED,
+                    font: buildCanvasFont(9, CANVAS_FONT.weight.normal, 'sans'),
+                },
+                {
+                    text: `${metrics.peak7d}`,
+                    color: CANVAS_COLORS.AMBER_500,
+                    font: buildCanvasFont(9, CANVAS_FONT.weight.bold, 'mono'),
+                },
+            ];
+            if (metrics.peak7dPoint) {
+                segs.push({
+                    text: ` @${metrics.peak7dPoint.date}`,
+                    color: CANVAS_COLORS.TEXT_MUTED,
+                    font: buildCanvasFont(9, CANVAS_FONT.weight.normal, 'mono'),
+                });
+            }
+            drawSegments(
                 ctx,
-                y,
-                '暂无各服务器统计数据(请等待采集任务写入)',
+                rightX + GLOBAL_RIGHT_W - 14,
+                y + 13,
+                segs,
+                'right',
             );
         }
+        ctx.restore();
 
-        shown.forEach((s, i) => {
-            const col = i % GRID_COLS;
-            const row = Math.floor(i / GRID_COLS);
-            const x = PAD + col * (GRID_CARD_W + GRID_GAP);
-            const cardY = y + row * (GRID_CARD_H + GRID_GAP);
-
-            this.renderServerCard(ctx, x, cardY, s, mode);
+        drawDailyRange7dChart(ctx, {
+            x: rightX + 8,
+            y: y + 36,
+            w: GLOBAL_RIGHT_W - 16,
+            h: GLOBAL_CHART_CARD_H - 44,
+            days: this.toRangeDays(series7d),
+            barColor: CANVAS_COLORS.INFO,
+            peakColor: CANVAS_COLORS.AMBER_500,
+            dotColor: CANVAS_COLORS.TEXT,
+            dotStroke: CANVAS_COLORS.LABEL_BG,
+            gridColor: CANVAS_COLORS.LINE_WEAK,
+            mutedColor: CANVAS_COLORS.TEXT_MUTED,
+            emptyText: '暂无 7 日趋势数据',
         });
 
-        const rows = Math.ceil(shown.length / GRID_COLS);
-        return y + rows * GRID_CARD_H + (rows - 1) * GRID_GAP + SECTION_GAP;
+        return y + GLOBAL_CHART_CARD_H + SECTION_GAP;
     }
 
-    private renderServerCard(
+    // ------------------------------------------------------------------
+    // 段四: 单服 24h + 7d 同屏联合对照装甲板行
+    // ------------------------------------------------------------------
+    private renderCoupledServersSection(ctx: Canvas2DContext, y: number): number {
+        const total = this.view.servers.length;
+        const shown = this.getSortedServers();
+        const note =
+            total > shown.length
+                ? `TOP ${shown.length} / 共 ${total} 服 · 按峰值降序`
+                : total > 0
+                  ? `共 ${total} 服 · 按峰值降序`
+                  : '';
+
+        y = renderSectionHeader(ctx, y, '单服 24h + 7d 同屏联合对照', note, {
+            x: CONTENT_X,
+            rightX: CONTENT_X + CONTENT_W,
+        });
+
+        if (shown.length === 0) {
+            renderEmptyCard(
+                ctx,
+                CONTENT_X,
+                y,
+                CONTENT_W,
+                EMPTY_CARD_H,
+                '暂无各服务器统计数据（等待采集任务写入）',
+                { radius: CANVAS_CHAMFER.sm },
+            );
+            return y + EMPTY_CARD_H + SECTION_GAP;
+        }
+
+        shown.forEach((server, idx) => {
+            const rowY = y + idx * (SERVER_ROW_H + SERVER_ROW_GAP);
+            this.renderServerArmorRow(ctx, CONTENT_X, rowY, server, idx);
+        });
+
+        return (
+            y +
+            shown.length * SERVER_ROW_H +
+            (shown.length - 1) * SERVER_ROW_GAP +
+            SECTION_GAP
+        );
+    }
+
+    private renderServerArmorRow(
         ctx: Canvas2DContext,
         x: number,
         y: number,
         s: IServerAnalyticsSummary,
-        mode: '24h' | '7d',
-    ) {
-        renderCard(ctx, x, y, GRID_CARD_W, GRID_CARD_H);
+        idx: number,
+    ): void {
+        const series24h = s.series ?? [];
+        const series7d = s.series7d ?? [];
 
-        const innerX = x + 14;
-        const innerW = GRID_CARD_W - 28;
+        const peak24Point = this.findExtremePoint(series24h, 'max');
+        const low24Point = this.findExtremePoint(series24h, 'min');
+        const peak7Point = this.findExtremePoint(series7d, 'max');
 
-        // 服务器名
+        const safePeak24 = this.resolveSafePeak(s.peak, series24h);
+        const safePeak7 = this.resolveSafePeak(s.peak7d, series7d);
+        const safeAvg = this.isFiniteNumber(s.avg)
+            ? s.avg
+            : this.computeAvg(series24h);
+        const safeLatest = this.isFiniteNumber(s.latest)
+            ? s.latest
+            : series24h.length > 0
+              ? series24h[series24h.length - 1].count
+              : null;
+
+        const isTop3 = idx < 3;
+        const accentColor = isTop3
+            ? CANVAS_COLORS.AMBER_500
+            : CANVAS_COLORS.INFO;
+
+        renderCard(ctx, x, y, CONTENT_W, SERVER_ROW_H, {
+            radius: CANVAS_CHAMFER.md,
+            fillStyle: CANVAS_COLORS.BG_OVERLAY,
+        });
+
+        ctx.save();
+        // 左侧战术色标竖条 (避开左上 45° 切角)
+        ctx.fillStyle = accentColor;
+        ctx.fillRect(x, y + 16, 3, SERVER_ROW_H - 32);
+
+        // 左列: 编号 + 名称 + 当前/均值 + 峰/谷/7d峰
+        const leftX = x + SERVER_PAD_X;
+        const leftMaxW = SERVER_LEFT_W - 4;
+        const codeText = `SRV-${String(idx + 1).padStart(2, '0')}`;
+
+        ctx.textAlign = 'left';
         ctx.textBaseline = 'top';
-        drawFitText(
-            ctx,
-            s.serverName,
-            innerX,
-            y + 12,
-            innerW,
-            13,
+        ctx.font = buildCanvasFont(8.5, CANVAS_FONT.weight.bold, 'mono');
+        ctx.fillStyle = accentColor;
+        ctx.fillText(codeText, leftX, y + 10);
+
+        const isLive = safeLatest !== null && safeLatest > 0;
+        const statusDotX = leftX + ctx.measureText(codeText).width + 10;
+        ctx.beginPath();
+        ctx.arc(statusDotX, y + 15, 2.5, 0, Math.PI * 2);
+        ctx.fillStyle = isLive
+            ? CANVAS_COLORS.SUCCESS
+            : CANVAS_COLORS.TEXT_MUTED;
+        ctx.fill();
+
+        // 服务器名称
+        const nameFont = buildCanvasFont(11, CANVAS_FONT.weight.bold, 'sans');
+        ctx.font = nameFont;
+        ctx.fillStyle = CANVAS_COLORS.TEXT;
+        ctx.fillText(truncate(ctx, s.serverName, leftMaxW), leftX, y + 27);
+
+        // 当前 X · 均 Y
+        const metaLabelFont = buildCanvasFont(
             9,
-            CANVAS_COLORS.TEXT,
-            'left',
-            'sans',
-        );
-
-        // 整宽 sparkline(按段选择 24h 或 近7日 序列)
-        const series = mode === '24h' ? s.series : s.series7d;
-        this.drawSparkline(ctx, innerX, y + 38, innerW, 42, series, false);
-
-        // 底部数值(峰值 / 当前 或 今日 / 均值)
-        const labelFont = buildCanvasFont(
-            CANVAS_FONT.size.sm,
             CANVAS_FONT.weight.normal,
             'sans',
         );
-        const valueFont = buildCanvasFont(
-            CANVAS_FONT.size.sm,
-            CANVAS_FONT.weight.bold,
-            'mono',
-        );
-        ctx.textBaseline = 'middle';
-
-        const counts = series.map((d) => d.count);
-        const avg =
-            counts.length > 0
-                ? Math.round(counts.reduce((a, b) => a + b, 0) / counts.length)
-                : 0;
-        const peak = mode === '24h' ? s.peak : s.peak7d;
-        const lastLabel = mode === '24h' ? '当前 ' : '今日 ';
-        const lastVal =
-            counts.length > 0 ? `${counts[counts.length - 1]}` : '—';
-
+        const metaValFont = buildCanvasFont(9.5, CANVAS_FONT.weight.bold, 'mono');
         drawSegments(
             ctx,
-            innerX,
-            y + GRID_CARD_H - 38,
+            leftX,
+            y + 50,
             [
-                { text: '峰值 ', color: CANVAS_COLORS.TEXT_MUTED, font: labelFont },
-                { text: `${peak}`, color: CANVAS_COLORS.VALUE, font: valueFont },
-                { text: `  ${lastLabel}`, color: CANVAS_COLORS.TEXT_MUTED, font: labelFont },
-                { text: lastVal, color: CANVAS_COLORS.AMBER_500, font: valueFont },
-                { text: '  均值 ', color: CANVAS_COLORS.TEXT_MUTED, font: labelFont },
-                { text: `${avg}`, color: CANVAS_COLORS.TEXT, font: valueFont },
+                { text: '当前 ', color: CANVAS_COLORS.TEXT_MUTED, font: metaLabelFont },
+                {
+                    text: this.formatNum(safeLatest),
+                    color:
+                        safeLatest !== null && safeLatest > 0
+                            ? CANVAS_COLORS.TEXT
+                            : CANVAS_COLORS.TEXT_MUTED,
+                    font: metaValFont,
+                },
+                { text: '  ·  均 ', color: CANVAS_COLORS.TEXT_MUTED, font: metaLabelFont },
+                {
+                    text: this.formatNum(safeAvg),
+                    color: CANVAS_COLORS.WARM_200,
+                    font: metaValFont,
+                },
             ],
             'left',
         );
 
-        // 峰值采样时间行: "在 XXXX 达到最高"(24h 精确到小时, 7日 精确到日期)
-        const peakDate = this.peakDateOf(series);
-        const smallFont = buildCanvasFont(
-            CANVAS_FONT.size.sm,
-            CANVAS_FONT.weight.normal,
-            'sans',
-        );
-        if (peakDate) {
-            drawSegments(
-                ctx,
-                innerX,
-                y + GRID_CARD_H - 16,
-                [
-                    { text: '在 ', color: CANVAS_COLORS.TEXT_MUTED, font: smallFont },
-                    { text: peakDate, color: CANVAS_COLORS.VALUE, font: smallFont },
-                    { text: ' 达到最高', color: CANVAS_COLORS.TEXT_MUTED, font: smallFont },
-                ],
-                'left',
-            );
-        } else {
-            ctx.font = smallFont;
-            ctx.fillStyle = CANVAS_COLORS.TEXT_MUTED;
+        // ▲高 peak@time
+        const peak24Text =
+            safePeak24 !== null
+                ? `▲高 ${safePeak24}${peak24Point ? `@${peak24Point.date}` : ''}`
+                : '▲高 —';
+        ctx.font = metaValFont;
+        ctx.fillStyle = CANVAS_COLORS.DANGER;
+        ctx.fillText(truncate(ctx, peak24Text, leftMaxW), leftX, y + 67);
+
+        // ▼低 low@time
+        const low24Text = low24Point
+            ? `▼低 ${low24Point.count}@${low24Point.date}`
+            : '▼低 —';
+        ctx.fillStyle = CANVAS_COLORS.INFO;
+        ctx.fillText(truncate(ctx, low24Text, leftMaxW), leftX, y + 83);
+
+        // 7d峰 Z (永不出现 undefined)
+        const peak7Text =
+            safePeak7 !== null
+                ? `7d峰 ${safePeak7}${peak7Point ? `@${peak7Point.date}` : ''}`
+                : '7d峰 —';
+        ctx.fillStyle = CANVAS_COLORS.AMBER_500;
+        ctx.fillText(truncate(ctx, peak7Text, leftMaxW), leftX, y + 99);
+
+        // 列间分隔线 1
+        const div1X = leftX + SERVER_LEFT_W + SERVER_COL_GAP / 2;
+        ctx.fillStyle = CANVAS_COLORS.BORDER_WEAK;
+        ctx.fillRect(div1X, y + 12, 1, SERVER_ROW_H - 24);
+
+        // 中列: 24H 逐时趋势 (compact)
+        const midX = leftX + SERVER_LEFT_W + SERVER_COL_GAP;
+        ctx.font = buildCanvasFont(8.5, CANVAS_FONT.weight.bold, 'mono');
+        ctx.fillStyle = CANVAS_COLORS.TEXT_MUTED;
+        ctx.textAlign = 'left';
+        ctx.fillText('24H 逐时趋势', midX + 2, y + 9);
+
+        if (series24h.length > 0) {
+            ctx.textAlign = 'right';
+            ctx.font = buildCanvasFont(8, CANVAS_FONT.weight.normal, 'mono');
+            ctx.fillStyle = CANVAS_COLORS.MUTED_DIM;
+            ctx.fillText(`${series24h.length} PTS`, midX + SERVER_MID_W - 2, y + 9);
             ctx.textAlign = 'left';
-            ctx.fillText('暂无趋势数据', innerX, y + GRID_CARD_H - 16);
         }
 
-        ctx.textBaseline = 'top';
+        // 列间分隔线 2
+        const div2X = midX + SERVER_MID_W + SERVER_COL_GAP / 2;
+        ctx.fillStyle = CANVAS_COLORS.BORDER_WEAK;
+        ctx.fillRect(div2X, y + 12, 1, SERVER_ROW_H - 24);
+
+        // 右列: 7D 趋势 (compact)
+        const rightX = midX + SERVER_MID_W + SERVER_COL_GAP;
+        ctx.font = buildCanvasFont(8.5, CANVAS_FONT.weight.bold, 'mono');
+        ctx.fillStyle = CANVAS_COLORS.TEXT_MUTED;
         ctx.textAlign = 'left';
+        ctx.fillText('7D 趋势', rightX + 2, y + 9);
+
+        ctx.textAlign = 'right';
+        ctx.font = buildCanvasFont(8, CANVAS_FONT.weight.bold, 'mono');
+        ctx.fillStyle = CANVAS_COLORS.AMBER_500;
+        ctx.fillText(
+            `峰 ${this.formatNum(safePeak7)}`,
+            rightX + SERVER_RIGHT_W - 2,
+            y + 9,
+        );
+        ctx.restore();
+
+        // 中列图表
+        drawDetailed24hChart(ctx, {
+            x: midX,
+            y: y + 22,
+            w: SERVER_MID_W,
+            h: SERVER_CHART_H,
+            series: series24h.map((d) => ({ label: d.date, value: d.count })),
+            lineColor: CANVAS_COLORS.AMBER_500,
+            areaColor: CANVAS_COLORS.AREA_ACCENT,
+            peakColor: CANVAS_COLORS.DANGER,
+            lowColor: CANVAS_COLORS.INFO,
+            avgColor: CANVAS_COLORS.AMBER_400,
+            gridColor: CANVAS_COLORS.LINE_WEAK,
+            labelBg: CANVAS_COLORS.LABEL_BG,
+            mutedColor: CANVAS_COLORS.TEXT_MUTED,
+            compact: true,
+            emptyText: '暂无 24H 数据',
+        });
+
+        // 右列图表
+        drawDailyRange7dChart(ctx, {
+            x: rightX,
+            y: y + 22,
+            w: SERVER_RIGHT_W,
+            h: SERVER_CHART_H,
+            days: this.toRangeDays(series7d),
+            barColor: CANVAS_COLORS.INFO,
+            peakColor: CANVAS_COLORS.AMBER_500,
+            dotColor: CANVAS_COLORS.TEXT,
+            dotStroke: CANVAS_COLORS.LABEL_BG,
+            gridColor: CANVAS_COLORS.LINE_WEAK,
+            mutedColor: CANVAS_COLORS.TEXT_MUTED,
+            compact: true,
+            emptyText: '暂无 7D 数据',
+        });
     }
 
+    // ------------------------------------------------------------------
+    // BaseCanvas 生命周期钩子
+    // ------------------------------------------------------------------
     protected measure(): CanvasSize {
         this.renderHeight = this.computeHeight();
         return { width: WIDTH, height: this.renderHeight };
@@ -705,14 +840,33 @@ export class AnalyticsCanvas extends BaseCanvas {
         return CANVAS_COLORS.BG;
     }
 
+    protected getRenderScene(): string {
+        return 'AnalyticsCanvas';
+    }
+
+    protected getInputSummary(): string {
+        return `servers=${this.view.servers.length}, active=${this.view.activeCount}, pts24=${this.view.trend.series24h.length}, pts7d=${this.view.series7d.length}`;
+    }
+
+    protected getFooterLeftOffset(): number {
+        return CONTENT_X;
+    }
+
     protected paint(ctx: Canvas2DContext): number {
-        let y = PAD;
-        y = this.renderTitle(ctx, y);
-        y = this.renderKpiRow(ctx, y);
-        y = this.renderTrendRow(ctx, y);
-        y = this.renderRankingSection(ctx, y);
-        y = this.renderServerGridSection(ctx, y, '各服务器24h趋势', '24h');
-        y = this.renderServerGridSection(ctx, y, '各服务器近7日趋势', '7d');
+        renderTelemetryRail(
+            ctx,
+            this.renderHeight,
+            RAIL_TOP_LABEL,
+            RAIL_BOTTOM_LABEL,
+        );
+
+        const metrics = this.computeGlobalMetrics();
+
+        let y = PAD_TOP;
+        y = this.renderHeader(ctx, y, metrics);
+        y = this.renderKpiRow(ctx, y, metrics);
+        y = this.renderGlobalChartsSection(ctx, y, metrics);
+        y = this.renderCoupledServersSection(ctx, y);
         return y;
     }
 }

@@ -2,6 +2,7 @@ import { Canvas2DContext, ImageLike } from '../../../services/canvasBackend';
 import { buildCanvasFont, CANVAS_FONT } from '../../../services/canvasFonts';
 import {
     TextSegment,
+    chamferRectPath,
     colorWithAlpha,
     drawSegments,
     roundRectPath,
@@ -9,8 +10,8 @@ import {
 } from '../../../services/canvasHelpers';
 import { renderCard } from '../../../services/canvasLayout';
 import {
+    CANVAS_CHAMFER,
     CANVAS_COLORS,
-    CANVAS_RADIUS,
     CANVAS_SPACE,
 } from '../../../services/canvasTheme';
 import { TDollCategoryEnum } from '../types/enums';
@@ -23,7 +24,6 @@ export const CARD_H = 76;
 export const CARD_GAP = CANVAS_SPACE[3];
 
 const CARD_PAD = CANVAS_SPACE[4];
-const AVATAR_RADIUS = CANVAS_RADIUS.sm;
 const AVATAR_GAP = CANVAS_SPACE[1];
 const BADGE_H = 20;
 const BADGE_PAD_X = CANVAS_SPACE[2];
@@ -91,20 +91,48 @@ const drawAvatar = (
     img: ImageLike | undefined,
     x: number,
     y: number,
+    borderColor: string,
 ): void => {
     if (img) {
         ctx.save();
-        roundRectPath(ctx, x, y, AVATAR_RENDER_SIZE, AVATAR_RENDER_SIZE, AVATAR_RADIUS);
+        chamferRectPath(
+            ctx,
+            x,
+            y,
+            AVATAR_RENDER_SIZE,
+            AVATAR_RENDER_SIZE,
+            CANVAS_CHAMFER.sm,
+        );
         ctx.clip();
-        ctx.drawImage(img as any, x, y, AVATAR_RENDER_SIZE, AVATAR_RENDER_SIZE);
+        ctx.drawImage(img, x, y, AVATAR_RENDER_SIZE, AVATAR_RENDER_SIZE);
         ctx.restore();
-        return;
+    } else {
+        // 缺图占位: 深色切角块
+        ctx.fillStyle = CANVAS_COLORS.CHIP_BG;
+        chamferRectPath(
+            ctx,
+            x,
+            y,
+            AVATAR_RENDER_SIZE,
+            AVATAR_RENDER_SIZE,
+            CANVAS_CHAMFER.sm,
+        );
+        ctx.fill();
     }
 
-    // 缺图占位: 深色圆角块
-    ctx.fillStyle = CANVAS_COLORS.CHIP_BG;
-    roundRectPath(ctx, x, y, AVATAR_RENDER_SIZE, AVATAR_RENDER_SIZE, AVATAR_RADIUS);
-    ctx.fill();
+    ctx.save();
+    chamferRectPath(
+        ctx,
+        x,
+        y,
+        AVATAR_RENDER_SIZE,
+        AVATAR_RENDER_SIZE,
+        CANVAS_CHAMFER.sm,
+    );
+    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = colorWithAlpha(borderColor, 0.75);
+    ctx.stroke();
+    ctx.restore();
 };
 
 const buildNameSegments = (
@@ -134,7 +162,7 @@ const buildNameSegments = (
 
 /**
  * 在 (x, y) 绘制一张人形卡片, 返回卡片底部 y。
- * width 缺省为 CARD_W(列表网格用), 详情画布可传内容全宽拉伸。
+ * width 缺省为 CARD_W(列表网格用), 详情画布可传内容全宽与扩展高度以展示六维雷达图。
  */
 export const drawTDollCard = (
     ctx: Canvas2DContext,
@@ -143,21 +171,27 @@ export const drawTDollCard = (
     model: TDollCardModel,
     imgMap: Map<string, ImageLike>,
     width: number = CARD_W,
+    height: number = CARD_H,
 ): number => {
-    // 卡片面板(顶层卡片带默认 shadow-1)
-    renderCard(ctx, x, y, width, CARD_H, {
+    // 卡片面板(方案 07 切角装甲板 + 钛灰描边 + 默认 shadow-1)
+    renderCard(ctx, x, y, width, height, {
         fillStyle: CANVAS_COLORS.BG_OVERLAY,
     });
 
-    // 左侧头像(mod 版双头像并排)
-    const avatarTop = (CARD_H - AVATAR_RENDER_SIZE) / 2;
+    // 右上角语义短条(MOD 琥珀金 / 标准战术青)
+    const accentColor = model.isMod ? CANVAS_COLORS.AMBER_500 : CANVAS_COLORS.INFO;
+    ctx.fillStyle = accentColor;
+    ctx.fillRect(x + width - 28, y, 28, 2);
+
+    // 左侧头像(mod 版双头像并排, 45° 切角边框)
+    const avatarTop = (height - AVATAR_RENDER_SIZE) / 2;
     const avatarY = y + avatarTop;
     const baseImg = imgMap.get(model.id);
     const modImg = model.isMod
         ? imgMap.get(getModAvatarKey(model.id))
         : undefined;
 
-    drawAvatar(ctx, baseImg, x + CARD_PAD, avatarY);
+    drawAvatar(ctx, baseImg, x + CARD_PAD, avatarY, accentColor);
     let avatarBlockW = AVATAR_RENDER_SIZE;
     if (modImg) {
         drawAvatar(
@@ -165,6 +199,7 @@ export const drawTDollCard = (
             modImg,
             x + CARD_PAD + AVATAR_RENDER_SIZE + AVATAR_GAP,
             avatarY,
+            CANVAS_COLORS.AMBER_500,
         );
         avatarBlockW = AVATAR_RENDER_SIZE * 2 + AVATAR_GAP;
     }
@@ -172,7 +207,7 @@ export const drawTDollCard = (
     const textX = x + CARD_PAD + avatarBlockW + CANVAS_SPACE[3];
     const textMaxRight = x + width - CARD_PAD;
 
-    // mod 角标(右上角)
+    // mod 角标(信息区右上角)
     let modTagW = 0;
     if (model.isMod) {
         ctx.font = buildCanvasFont(
@@ -181,9 +216,9 @@ export const drawTDollCard = (
             'mono',
         );
         modTagW = ctx.measureText('MOD').width + MOD_TAG_PAD_X * 2;
-        const tagX = x + width - CARD_PAD - modTagW;
+        const tagX = textMaxRight - modTagW;
         const tagY = y + CANVAS_SPACE[2];
-        ctx.fillStyle = CANVAS_COLORS.ACCENT;
+        ctx.fillStyle = CANVAS_COLORS.AMBER_500;
         roundRectPath(ctx, tagX, tagY, modTagW, MOD_TAG_H, MOD_TAG_H / 2);
         ctx.fill();
         ctx.fillStyle = CANVAS_COLORS.BG;
@@ -217,12 +252,14 @@ export const drawTDollCard = (
     );
     const nameSegments = buildNameSegments(ctx, model, nameMaxW);
     // buildNameSegments 最后把 ctx.font 设为 nameFont, 直接量出实际 ascent
-    const nameAscent = ctx.measureText(model.name || 'M').actualBoundingBoxAscent;
+    const nameAscent =
+        ctx.measureText(model.name || 'M').actualBoundingBoxAscent ??
+        CANVAS_FONT.size.lg * 0.85;
     const nameBaselineY = y + avatarTop + nameAscent;
     drawSegments(ctx, textX, nameBaselineY, [...idPrefixSegments, ...nameSegments]);
 
     // 行 2: 枪种徽章 + 中文枪种
-    const row2CenterY = y + CARD_H - CARD_PAD - BADGE_H / 2;
+    const row2CenterY = y + avatarTop + AVATAR_RENDER_SIZE - BADGE_H / 2;
     let typeTextX = textX;
 
     const badge = model.tdollClass
@@ -241,6 +278,13 @@ export const drawTDollCard = (
         ctx.fillStyle = badge.bg;
         roundRectPath(ctx, textX, badgeY, badgeW, BADGE_H, BADGE_H / 2);
         ctx.fill();
+
+        ctx.save();
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = colorWithAlpha(badge.fg, 0.45);
+        roundRectPath(ctx, textX, badgeY, badgeW, BADGE_H, BADGE_H / 2);
+        ctx.stroke();
+        ctx.restore();
 
         ctx.fillStyle = badge.fg;
         ctx.textAlign = 'center';
@@ -267,5 +311,5 @@ export const drawTDollCard = (
     }
 
     ctx.textBaseline = 'top';
-    return y + CARD_H;
+    return y + height;
 };

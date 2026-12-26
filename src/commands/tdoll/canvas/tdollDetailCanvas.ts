@@ -4,9 +4,11 @@ import {
     ImageLike,
 } from '../../../services/canvasBackend';
 import {
+    CANVAS_RAIL_W,
     clampCanvasWidth,
     renderPageTitle,
     renderSectionHeader,
+    renderTelemetryRail,
 } from '../../../services/canvasLayout';
 import { CANVAS_COLORS, CANVAS_SPACE } from '../../../services/canvasTheme';
 import { ITDollDataItem, ITDollSkinDataItem } from '../types/types';
@@ -30,7 +32,11 @@ const PAD = CANVAS_SPACE[6];
 const TITLE_H = 56;
 const SECTION_HEADER_H = 40;
 const FOOTER_H = 40;
-const WIDTH = clampCanvasWidth(PAD * 2 + SKIN_GRID_W);
+const INNER_W = clampCanvasWidth(PAD * 2 + SKIN_GRID_W);
+const WIDTH = CANVAS_RAIL_W + INNER_W;
+const CONTENT_X = CANVAS_RAIL_W + PAD;
+const CONTENT_RIGHT = WIDTH - PAD;
+const CONTENT_W = CONTENT_RIGHT - CONTENT_X;
 
 /**
  * TDoll 详情画布 — 数据卡 + 皮肤 3 列网格合并为一张图。
@@ -74,14 +80,27 @@ export class TDollDetailCanvas extends BaseCanvas {
     }
 
     private renderTitle(ctx: Canvas2DContext): number {
-        return renderPageTitle(ctx, PAD, PAD, '查询 匹配结果', undefined, {
-            titleSegments: buildQueryTitleSegments(
-                ctx,
-                this.query,
-                WIDTH - PAD * 2,
-            ),
-            rightX: WIDTH - PAD,
-        });
+        const endY = renderPageTitle(
+            ctx,
+            CONTENT_X,
+            PAD,
+            '查询 匹配结果',
+            undefined,
+            {
+                titleSegments: buildQueryTitleSegments(
+                    ctx,
+                    this.query,
+                    CONTENT_W,
+                ),
+                rightX: CONTENT_RIGHT,
+            },
+        );
+        const dividerY = PAD + TITLE_H - 6;
+        ctx.fillStyle = CANVAS_COLORS.BORDER_WEAK;
+        ctx.fillRect(CONTENT_X, dividerY, CONTENT_W, 1);
+        ctx.fillStyle = CANVAS_COLORS.AMBER_500;
+        ctx.fillRect(CONTENT_X, dividerY - 0.5, 64, 2);
+        return endY;
     }
 
     private renderSkinSection(ctx: Canvas2DContext, y: number): number {
@@ -90,7 +109,7 @@ export class TDollDetailCanvas extends BaseCanvas {
             y,
             '皮肤',
             `${this.skinItems.length} 款`,
-            { x: PAD, rightX: WIDTH - PAD },
+            { x: CONTENT_X, rightX: CONTENT_RIGHT },
         );
     }
 
@@ -133,13 +152,18 @@ export class TDollDetailCanvas extends BaseCanvas {
         return `query=${this.query}, skins=${this.skinItems.length}`;
     }
 
+    protected getFooterLeftOffset(): number {
+        return CONTENT_X;
+    }
+
     protected paint(ctx: Canvas2DContext, size: CanvasSize): number {
+        renderTelemetryRail(ctx, size.height, 'ARMORY // T-DOLL', 'MOD VERIFIED');
         this.renderTitle(ctx);
 
         let y = PAD + TITLE_H;
         y = drawTDollCard(
             ctx,
-            PAD,
+            CONTENT_X,
             y,
             this.buildCardModelSafe(),
             this.avatarMap,
@@ -147,7 +171,7 @@ export class TDollDetailCanvas extends BaseCanvas {
         );
 
         y = this.renderSkinSection(ctx, y + CANVAS_SPACE[4]);
-        drawSkinGrid(ctx, PAD, y, this.skinItems, this.skinMap!);
+        drawSkinGrid(ctx, CONTENT_X, y, this.skinItems, this.skinMap!);
 
         return size.height - FOOTER_H;
     }
