@@ -350,16 +350,37 @@ export class AnalyticsCanvas extends BaseCanvas {
         ctx.stroke();
 
         ctx.fillStyle = CANVAS_COLORS.AMBER_500;
-        ctx.fillRect(badgeX + 10, badgeY + 10, 2, badgeH - 20);
+        ctx.fillRect(badgeX + 10, badgeY + 9, 2, badgeH - 18);
 
-        ctx.textBaseline = 'middle';
+        ctx.textBaseline = 'alphabetic';
         ctx.font = buildCanvasFont(8.5, CANVAS_FONT.weight.bold, 'mono');
         ctx.fillStyle = CANVAS_COLORS.TEXT_MUTED;
-        ctx.fillText(badgeTitle, badgeX + 18, badgeY + 14);
-        ctx.textBaseline = 'top';
+        const titleMetrics = ctx.measureText(badgeTitle);
+        const titleBaselineY =
+            badgeY +
+            13 +
+            (titleMetrics.actualBoundingBoxAscent -
+                titleMetrics.actualBoundingBoxDescent) /
+                2;
+        ctx.fillText(badgeTitle, badgeX + 18, titleBaselineY);
 
-        ctx.textBaseline = 'middle';
-        drawSegments(ctx, badgeX + 18, badgeY + 30, badgeSegments, 'left');
+        // 按每段字形真实 ink 包围盒垂直居中, 消除 13pt 数字与 9pt 中文/符号混排偏低与错位
+        const valMidY = badgeY + 29;
+        let valCursorX = badgeX + 18;
+        ctx.textAlign = 'left';
+        for (const seg of badgeSegments) {
+            ctx.font = seg.font;
+            ctx.fillStyle = seg.color;
+            const trimmed = seg.text.trim();
+            const segMetrics = ctx.measureText(trimmed || seg.text);
+            const segBaselineY =
+                valMidY +
+                (segMetrics.actualBoundingBoxAscent -
+                    segMetrics.actualBoundingBoxDescent) /
+                    2;
+            ctx.fillText(seg.text, valCursorX, segBaselineY);
+            valCursorX += ctx.measureText(seg.text).width;
+        }
         ctx.textBaseline = 'top';
 
         // 底部分隔线 + 左侧 112px 金色高亮
