@@ -536,12 +536,14 @@ export function drawSegmentsAlphabeticCentered(
 ): void {
     if (segments.length === 0) return;
 
+    const prevBaseline = ctx.textBaseline;
     ctx.textBaseline = 'alphabetic';
     ctx.font = referenceFont ?? segments[0].font;
     const m = ctx.measureText(referenceText);
     const baselineY =
         midY + (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2;
     drawSegments(ctx, anchorX, baselineY, segments, align);
+    ctx.textBaseline = prevBaseline;
 }
 
 /** 计算分段文本的总宽度(逐段设置字体后测量并累加) */

@@ -12,6 +12,7 @@ import {
     drawDetailed24hChart,
     drawFitText,
     drawSegments,
+    drawSegmentsAlphabeticCentered,
     measureSegmentsWidth,
     truncate,
     TextSegment,
@@ -187,8 +188,15 @@ export class ServerOverviewCanvas extends BaseCanvas {
             ctx.fill();
         }
 
-        ctx.textBaseline = 'middle';
-        drawSegments(ctx, x + padX + dotSpace, centerY, segments, 'left');
+        drawSegmentsAlphabeticCentered(
+            ctx,
+            x + padX + dotSpace,
+            centerY,
+            segments,
+            'left',
+            segments[0]?.font,
+            'FULL',
+        );
         ctx.textBaseline = 'top';
         return x;
     }

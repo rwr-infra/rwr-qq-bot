@@ -8,6 +8,7 @@ import {
     drawDailyRange7dChart,
     drawDetailed24hChart,
     drawSegments,
+    drawSegmentsAlphabeticCentered,
     RangeBarDay,
     TextSegment,
     truncate,
@@ -40,7 +41,7 @@ const CONTENT_X = CANVAS_RAIL_W + CANVAS_SPACE[5];
 const CONTENT_W = WIDTH - CONTENT_X - CANVAS_SPACE[6];
 const PAD_TOP = CANVAS_SPACE[6];
 
-const HEADER_H = 82;
+const HEADER_H = 88;
 const SECTION_HEADER_H = 40;
 const SECTION_GAP = CANVAS_SPACE[4];
 
@@ -269,10 +270,10 @@ export class AnalyticsCanvas extends BaseCanvas {
             ? `更新于 ${dayjs(this.view.lastUpdateTime).format('YYYY-MM-DD HH:mm')}`
             : '暂无采集数据';
 
-        drawSegments(
+        drawSegmentsAlphabeticCentered(
             ctx,
             CONTENT_X,
-            y + 54,
+            y + 66,
             [
                 { text: '活跃 ', color: CANVAS_COLORS.TEXT_MUTED, font: labelFont },
                 {
@@ -292,6 +293,8 @@ export class AnalyticsCanvas extends BaseCanvas {
                 },
             ],
             'left',
+            labelFont,
+            '活跃',
         );
 
         // 右侧切角琥珀金徽章 (7D 峰值 / 趋势差值)
@@ -306,7 +309,7 @@ export class AnalyticsCanvas extends BaseCanvas {
             badgeSegments.push({
                 text: ' 人',
                 color: CANVAS_COLORS.AMBER_400,
-                font: buildCanvasFont(9, CANVAS_FONT.weight.bold, 'sans'),
+                font: buildCanvasFont(9, CANVAS_FONT.weight.bold, 'mono'),
             });
         }
         if (metrics.peak7dPoint) {
@@ -335,9 +338,9 @@ export class AnalyticsCanvas extends BaseCanvas {
         }, 0);
 
         const badgeW = Math.max(122, Math.ceil(Math.max(titleW, valW)) + 28);
-        const badgeH = 40;
+        const badgeH = 44;
         const badgeX = CONTENT_X + CONTENT_W - badgeW;
-        const badgeY = y + 14;
+        const badgeY = y + 16;
 
         chamferRectPath(ctx, badgeX, badgeY, badgeW, badgeH, CANVAS_CHAMFER.sm);
         ctx.fillStyle = colorWithAlpha(CANVAS_COLORS.AMBER_500, 0.12);
@@ -347,14 +350,17 @@ export class AnalyticsCanvas extends BaseCanvas {
         ctx.stroke();
 
         ctx.fillStyle = CANVAS_COLORS.AMBER_500;
-        ctx.fillRect(badgeX + 10, badgeY + 9, 2, badgeH - 18);
+        ctx.fillRect(badgeX + 10, badgeY + 10, 2, badgeH - 20);
 
-        ctx.font = buildCanvasFont(8, CANVAS_FONT.weight.bold, 'mono');
+        ctx.textBaseline = 'middle';
+        ctx.font = buildCanvasFont(8.5, CANVAS_FONT.weight.bold, 'mono');
         ctx.fillStyle = CANVAS_COLORS.TEXT_MUTED;
-        ctx.fillText(badgeTitle, badgeX + 18, badgeY + 6);
-
+        ctx.fillText(badgeTitle, badgeX + 18, badgeY + 14);
         ctx.textBaseline = 'top';
-        drawSegments(ctx, badgeX + 18, badgeY + 19, badgeSegments, 'left');
+
+        ctx.textBaseline = 'middle';
+        drawSegments(ctx, badgeX + 18, badgeY + 30, badgeSegments, 'left');
+        ctx.textBaseline = 'top';
 
         // 底部分隔线 + 左侧 112px 金色高亮
         const dividerY = y + HEADER_H;
@@ -479,7 +485,7 @@ export class AnalyticsCanvas extends BaseCanvas {
             const mutedFont = buildCanvasFont(
                 9,
                 CANVAS_FONT.weight.normal,
-                'sans',
+                'mono',
             );
             const segs: TextSegment[] = [];
             if (metrics.avg24 !== null) {
@@ -502,7 +508,9 @@ export class AnalyticsCanvas extends BaseCanvas {
                     font: sumFont,
                 });
             }
-            drawSegments(ctx, leftX + GLOBAL_LEFT_W - 14, y + 13, segs, 'right');
+            ctx.textBaseline = 'middle';
+            drawSegments(ctx, leftX + GLOBAL_LEFT_W - 14, y + 18, segs, 'right');
+            ctx.textBaseline = 'top';
         }
         ctx.restore();
 
@@ -545,7 +553,7 @@ export class AnalyticsCanvas extends BaseCanvas {
                 {
                     text: '峰 ',
                     color: CANVAS_COLORS.TEXT_MUTED,
-                    font: buildCanvasFont(9, CANVAS_FONT.weight.normal, 'sans'),
+                    font: buildCanvasFont(9, CANVAS_FONT.weight.normal, 'mono'),
                 },
                 {
                     text: `${metrics.peak7d}`,
@@ -560,13 +568,9 @@ export class AnalyticsCanvas extends BaseCanvas {
                     font: buildCanvasFont(9, CANVAS_FONT.weight.normal, 'mono'),
                 });
             }
-            drawSegments(
-                ctx,
-                rightX + GLOBAL_RIGHT_W - 14,
-                y + 13,
-                segs,
-                'right',
-            );
+            ctx.textBaseline = 'middle';
+            drawSegments(ctx, rightX + GLOBAL_RIGHT_W - 14, y + 18, segs, 'right');
+            ctx.textBaseline = 'top';
         }
         ctx.restore();
 
@@ -702,13 +706,14 @@ export class AnalyticsCanvas extends BaseCanvas {
         const metaLabelFont = buildCanvasFont(
             9,
             CANVAS_FONT.weight.normal,
-            'sans',
+            'mono',
         );
-        const metaValFont = buildCanvasFont(9.5, CANVAS_FONT.weight.bold, 'mono');
+        const metaValFont = buildCanvasFont(9, CANVAS_FONT.weight.bold, 'mono');
+        ctx.textBaseline = 'middle';
         drawSegments(
             ctx,
             leftX,
-            y + 50,
+            y + 55,
             [
                 { text: '当前 ', color: CANVAS_COLORS.TEXT_MUTED, font: metaLabelFont },
                 {
@@ -728,6 +733,7 @@ export class AnalyticsCanvas extends BaseCanvas {
             ],
             'left',
         );
+        ctx.textBaseline = 'top';
 
         // ▲高 peak@time (仅当极值点与显示峰值一致时附时刻)
         const peak24Time =
