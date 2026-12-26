@@ -154,4 +154,105 @@ describe('server analytics >7d stale filtering & pruning', () => {
         expect(written.records[0].serverName).toBe('NewName');
         expect(written.records[0].lastSeenAt).toBe(NOW);
     });
+
+    it('resolves leap-day 2/29 against the inferred prior year instead of rejecting it', () => {
+        const jan2NonLeap = new Date(2025, 0, 2, 12, 0, 0).getTime();
+        const leapRecord: IServerAnalyticsRecord = {
+            serverKey: 'leap:1',
+            serverName: 'LeapDay',
+            data: [{ date: '12时', count: 3 }],
+            daysData: [{ date: '2/29', count: 3 }],
+        };
+
+        expect(isServerAnalyticsRecordStale(leapRecord, jan2NonLeap)).toBe(true);
+    });
+
+    it('keeps same-day observations fresh using calendar date comparison on DST fall-back days', () => {
+        const dstStartOfDay = new Date(2026, 10, 1, 0, 0, 0, 0).getTime();
+        const sameDay: IServerAnalyticsRecord = {
+            serverKey: 'dst:1',
+            serverName: 'DstSameDay',
+            data: [{ date: '0时', count: 4 }],
+            daysData: [{ date: '11/1', count: 4 }],
+        };
+
+        expect(isServerAnalyticsRecordStale(sameDay, dstStartOfDay)).toBe(false);
+    });
+
+    it('guards malformed legacy daysData entries without throwing', () => {
+        const malformedOnly = {
+            serverKey: 'bad:1',
+            serverName: 'Malformed',
+            data: [{ date: '12时', count: 2 }],
+            daysData: [{ count: 3 }, { date: null }, { date: 123 }],
+        } as unknown as IServerAnalyticsRecord;
+
+        expect(() =>
+            isServerAnalyticsRecordStale(malformedOnly, NOW),
+        ).not.toThrow();
+        expect(isServerAnalyticsRecordStale(malformedOnly, NOW)).toBe(false);
+
+        const malformedWithStale = {
+            serverKey: 'bad:2',
+            serverName: 'MalformedWithStale',
+            data: [{ date: '12时', count: 2 }],
+            daysData: [{ date: '12/20', count: 1 }, { date: null }, { count: 3 }],
+        } as unknown as IServerAnalyticsRecord;
+
+        expect(isServerAnalyticsRecordStale(malformedWithStale, NOW)).toBe(true);
+    });
+
+    it('uses the newest valid date across unsorted daysData entries', () => {
+        const unsorted: IServerAnalyticsRecord = {
+            serverKey: 'unsorted:1',
+            serverName: 'Unsorted',
+            data: [{ date: '12时', count: 5 }],
+            daysData: [
+                { date: '1/1', count: 5 },
+                { date: '12/20', count: 2 },
+            ],
+        };
+
+        expect(isServerAnalyticsRecordStale(unsorted, NOW)).toBe(false);
+    });
+
+    it('prunes only stale records when AnalysticsServerTask.write receives an empty list', () => {
+        const file: IServerAnalyticsFile = {
+            lastUpdateTime: NOW - 1000,
+            records: [
+                {
+                    serverKey: 'stale:1',
+                    serverName: 'Stale',
+                    data: [{ date: '10时', count: 1 }],
+                    lastSeenAt: NOW - SERVER_INACTIVE_TTL_MS - 1,
+                },
+                {
+                    serverKey: 'fresh:1',
+                    serverName: 'Fresh',
+                    data: [{ date: '11时', count: 4 }],
+                    lastSeenAt: NOW - 1000,
+                },
+            ],
+        };
+        mockReadAnalyticsJson.mockReturnValue(file);
+
+        AnalysticsServerTask.write([], NOW);
+
+        expect(mockWriteAnalyticsJson).toHaveBeenCalledTimes(1);
+        const written = mockWriteAnalyticsJson.mock
+            .calls[0][1] as IServerAnalyticsFile;
+        expect(written.records.map((r) => r.serverKey)).toEqual(['fresh:1']);
+    });
+
+    it('treats lastSeenAt: 0 as stale instead of ignoring it as falsy', () => {
+        const epoch: IServerAnalyticsRecord = {
+            serverKey: 'epoch:1',
+            serverName: 'Epoch',
+            data: [{ date: '12时', count: 1 }],
+            lastSeenAt: 0,
+            daysData: [{ date: '1/2', count: 1 }],
+        };
+
+        expect(isServerAnalyticsRecordStale(epoch, NOW)).toBe(true);
+    });
 });

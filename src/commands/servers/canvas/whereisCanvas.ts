@@ -103,39 +103,109 @@ interface TargetChipRow {
     chips: TargetChip[];
 }
 
+/** 按码点执行 toUpperCase 折叠(与 getUserMatchedList 一致)，并保留回原始 UTF-16 下标映射 */
+function foldWithOffsets(text: string): {
+    folded: string;
+    startOffsets: number[];
+    endOffsets: number[];
+} {
+    let folded = '';
+    const startOffsets: number[] = [];
+    const endOffsets: number[] = [];
+
+    let origIdx = 0;
+    for (const ch of text) {
+        const nextIdx = origIdx + ch.length;
+        const up = ch.toUpperCase();
+        for (let i = 0; i < up.length; i++) {
+            startOffsets.push(origIdx);
+            endOffsets.push(nextIdx);
+        }
+        folded += up;
+        origIdx = nextIdx;
+    }
+
+    return { folded, startOffsets, endOffsets };
+}
+
+/** 按 Unicode 码点 toUpperCase 查找全部非重叠命中，返回原始 UTF-16 [start, end) 区间 */
+function findFoldedMatches(
+    text: string,
+    query: string,
+): Array<[number, number]> {
+    const q = query.trim();
+    if (!q || !text) {
+        return [];
+    }
+
+    const { folded, startOffsets, endOffsets } = foldWithOffsets(text);
+    let foldedQuery = '';
+    for (const ch of q) {
+        foldedQuery += ch.toUpperCase();
+    }
+    if (!foldedQuery) {
+        return [];
+    }
+
+    const ranges: Array<[number, number]> = [];
+    let cursor = 0;
+    while (cursor < folded.length) {
+        const idx = folded.indexOf(foldedQuery, cursor);
+        if (idx === -1) {
+            break;
+        }
+        const origStart = startOffsets[idx];
+        const origEnd = endOffsets[idx + foldedQuery.length - 1];
+        ranges.push([origStart, origEnd]);
+        cursor = idx + foldedQuery.length;
+        while (cursor < folded.length && startOffsets[cursor] < origEnd) {
+            cursor++;
+        }
+    }
+
+    return ranges;
+}
+
+/** 按码点截断超宽文本并追加省略号，避免拆开代理对 */
+function truncateByCodePoint(
+    ctx: Canvas2DContext,
+    text: string,
+    maxWidth: number,
+): string {
+    if (ctx.measureText(text).width <= maxWidth) {
+        return text;
+    }
+    const codePoints = Array.from(text);
+    while (
+        codePoints.length > 1 &&
+        ctx.measureText(`${codePoints.join('')}…`).width > maxWidth
+    ) {
+        codePoints.pop();
+    }
+    return `${codePoints.join('')}…`;
+}
+
 /** 忽略大小写切分玩家名中的全部非重叠命中片段 */
 function splitHighlightParts(
     text: string,
     query: string,
 ): Array<{ text: string; matched: boolean }> {
-    const q = query.trim();
-    if (!q || !text) {
-        return [{ text, matched: false }];
-    }
-
-    const lowerText = text.toLowerCase();
-    const lowerQuery = q.toLowerCase();
-    // 罕见 Unicode 大小写折叠改变长度时退回整段不高亮，避免下标错位
-    if (lowerText.length !== text.length || lowerQuery.length === 0) {
+    const matches = findFoldedMatches(text, query);
+    if (matches.length === 0) {
         return [{ text, matched: false }];
     }
 
     const parts: Array<{ text: string; matched: boolean }> = [];
     let cursor = 0;
-    while (cursor < text.length) {
-        const idx = lowerText.indexOf(lowerQuery, cursor);
-        if (idx === -1) {
-            parts.push({ text: text.slice(cursor), matched: false });
-            break;
+    for (const [start, end] of matches) {
+        if (start > cursor) {
+            parts.push({ text: text.slice(cursor, start), matched: false });
         }
-        if (idx > cursor) {
-            parts.push({ text: text.slice(cursor, idx), matched: false });
-        }
-        parts.push({
-            text: text.slice(idx, idx + lowerQuery.length),
-            matched: true,
-        });
-        cursor = idx + lowerQuery.length;
+        parts.push({ text: text.slice(start, end), matched: true });
+        cursor = end;
+    }
+    if (cursor < text.length) {
+        parts.push({ text: text.slice(cursor), matched: false });
     }
     return parts.length > 0 ? parts : [{ text, matched: false }];
 }
@@ -261,37 +331,63 @@ export class WhereisCanvas extends BaseCanvas {
 
             if (textW > maxTextW) {
                 ctx.font = CHIP_MATCH_FONT;
-                const queryTrim = this.query.trim();
-                const matchIdx = queryTrim
-                    ? rawName.toLowerCase().indexOf(queryTrim.toLowerCase())
-                    : -1;
+                const matches = findFoldedMatches(rawName, this.query);
                 let clipped: string;
-                if (matchIdx > 0) {
-                    // 超长玩家 ID 命中点靠后时，围绕关键词开窗截断，避免高亮词被右侧省略号切掉
-                    let start = Math.max(0, matchIdx - 6);
-                    let end = Math.min(rawName.length, matchIdx + queryTrim.length + 10);
-                    let candidate = `${start > 0 ? '…' : ''}${rawName.slice(start, end)}${end < rawName.length ? '…' : ''}`;
+                if (matches.length > 0 && matches[0][0] > 0) {
+                    // 超长玩家 ID 命中点靠后时，按码点围绕关键词开窗截断，避免拆开代理对或切掉高亮词
+                    const [matchOrigStart, matchOrigEnd] = matches[0];
+                    const codePoints = Array.from(rawName);
+                    let cpStart = 0;
+                    let cpEnd = codePoints.length;
+                    let offset = 0;
+                    let foundStart = false;
+                    for (let idx = 0; idx < codePoints.length; idx++) {
+                        const nextOffset = offset + codePoints[idx].length;
+                        if (!foundStart && nextOffset > matchOrigStart) {
+                            cpStart = idx;
+                            foundStart = true;
+                        }
+                        if (nextOffset >= matchOrigEnd) {
+                            cpEnd = idx + 1;
+                            break;
+                        }
+                        offset = nextOffset;
+                    }
+
+                    let winStart = Math.max(0, cpStart - 6);
+                    let winEnd = Math.min(codePoints.length, cpEnd + 10);
+                    const buildCandidate = (): string =>
+                        `${winStart > 0 ? '…' : ''}${codePoints.slice(winStart, winEnd).join('')}${winEnd < codePoints.length ? '…' : ''}`;
+
+                    let candidate = buildCandidate();
                     while (
-                        candidate.length > queryTrim.length + 2 &&
+                        (winStart < cpStart || winEnd > cpEnd) &&
                         ctx.measureText(candidate).width > maxTextW
                     ) {
-                        if (end < rawName.length && end - (matchIdx + queryTrim.length) > matchIdx - start) {
-                            end--;
-                        } else if (start < matchIdx) {
-                            start++;
-                        } else if (end > matchIdx + queryTrim.length) {
-                            end--;
+                        if (winEnd > cpEnd && winEnd - cpEnd > cpStart - winStart) {
+                            winEnd--;
+                        } else if (winStart < cpStart) {
+                            winStart++;
+                        } else if (winEnd > cpEnd) {
+                            winEnd--;
                         } else {
                             break;
                         }
-                        candidate = `${start > 0 ? '…' : ''}${rawName.slice(start, end)}${end < rawName.length ? '…' : ''}`;
+                        candidate = buildCandidate();
                     }
                     clipped = candidate;
                 } else {
-                    clipped = truncate(ctx, rawName, maxTextW);
+                    clipped = truncateByCodePoint(ctx, rawName, maxTextW);
                 }
                 segments = measureSegments(clipped);
                 textW = segments.reduce((sum, s) => sum + s.w, 0);
+
+                if (textW > maxTextW) {
+                    ctx.font = CHIP_MATCH_FONT;
+                    clipped = truncateByCodePoint(ctx, clipped, maxTextW);
+                    segments = measureSegments(clipped);
+                    textW = segments.reduce((sum, s) => sum + s.w, 0);
+                }
             }
 
             const chipW = Math.min(maxRowW, Math.ceil(chromeW + textW));
@@ -348,10 +444,12 @@ export class WhereisCanvas extends BaseCanvas {
         ctx: Canvas2DContext,
         badge: TacticalHeaderBadge,
     ): number {
+        const prevFont = ctx.font;
         const titleFont = buildCanvasFont(8.5, CANVAS_FONT.weight.bold, 'mono');
         ctx.font = titleFont;
         const titleW = ctx.measureText(badge.title).width;
         const valW = measureSegmentsWidth(ctx, badge.valueSegments);
+        ctx.font = prevFont;
         return Math.max(124, Math.ceil(Math.max(titleW, valW)) + 28);
     }
 
@@ -379,6 +477,7 @@ export class WhereisCanvas extends BaseCanvas {
             60,
             CONTENT_W - badgeW - 24 - prefixW - quotesW,
         );
+        ctx.font = queryFont;
         const displayQuery = truncate(ctx, this.query, maxQueryW);
 
         return [
@@ -717,19 +816,44 @@ export class WhereisCanvas extends BaseCanvas {
                 align: 'right',
             });
 
-            const modeText = server.mode?.trim()
-                ? server.mode.trim().toUpperCase()
-                : '';
-            const modeTagW = modeText
-                ? measureMiniTagWidth(ctx, modeText, 8.5)
-                : 0;
-            const modeBlockW = modeTagW > 0 ? 8 + modeTagW : 0;
-
             ctx.font = nodeFont;
             const nodeW = ctx.measureText(nodeCode).width;
+            const nameX = innerX + nodeW + 8;
+            const minNameW = 80;
+
+            const rawModeText = server.mode?.trim()
+                ? server.mode.trim().toUpperCase()
+                : '';
+            const modeMaxSpace =
+                mapRightX - mapW - 14 - nameX - minNameW - 8;
+            let modeText = '';
+            let modeTagW = 0;
+            if (rawModeText && modeMaxSpace >= 24) {
+                ctx.font = buildCanvasFont(
+                    8.5,
+                    CANVAS_FONT.weight.bold,
+                    'mono',
+                );
+                const candidateMode = truncate(
+                    ctx,
+                    rawModeText,
+                    modeMaxSpace - 12,
+                );
+                const candidateTagW = measureMiniTagWidth(
+                    ctx,
+                    candidateMode,
+                    8.5,
+                );
+                if (candidateTagW <= modeMaxSpace) {
+                    modeText = candidateMode;
+                    modeTagW = candidateTagW;
+                }
+            }
+            const modeBlockW = modeTagW > 0 ? 8 + modeTagW : 0;
+
             const nameMaxW = Math.max(
-                80,
-                mapRightX - mapW - 14 - (innerX + nodeW + 8) - modeBlockW,
+                minNameW,
+                mapRightX - mapW - 14 - nameX - modeBlockW,
             );
 
             ctx.save();
@@ -738,7 +862,6 @@ export class WhereisCanvas extends BaseCanvas {
             ctx.fillStyle = CANVAS_COLORS.AMBER_400;
             drawInkCenteredText(ctx, nodeCode, innerX, row1MidY);
 
-            const nameX = innerX + nodeW + 8;
             ctx.font = nameFont;
             ctx.fillStyle = CANVAS_COLORS.TEXT;
             const displayName = truncate(ctx, server.name, nameMaxW);
@@ -785,6 +908,7 @@ export class WhereisCanvas extends BaseCanvas {
                     ctx.lineWidth = 1;
                     ctx.strokeStyle = colorWithAlpha(CANVAS_COLORS.INFO, 0.42);
                     ctx.stroke();
+                    ctx.clip();
 
                     // 左侧准星图标
                     ctx.textAlign = 'left';

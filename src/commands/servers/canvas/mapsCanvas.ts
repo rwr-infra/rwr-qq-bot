@@ -158,6 +158,7 @@ export class MapsCanvas extends BaseCanvas {
     private heatLegendLines: LegendChip[][] = [];
     private totalPlayers = 0;
     private totalCap = 0;
+    private heatTotalPlayers = 0;
     private orderPillW = 28;
 
     constructor(
@@ -218,23 +219,27 @@ export class MapsCanvas extends BaseCanvas {
         this.activeEntries = this.entries.filter((e) => e.servers.length > 0);
         this.idleEntries = this.entries.filter((e) => e.servers.length === 0);
 
-        this.totalPlayers = this.activeEntries.reduce(
-            (acc, e) => acc + e.playersTotal,
+        this.totalPlayers = this.serverList.reduce(
+            (acc, s) => acc + s.current_players,
             0,
         );
-        this.totalCap = this.activeEntries.reduce(
-            (acc, e) => acc + e.capacityTotal,
+        this.totalCap = this.serverList.reduce(
+            (acc, s) => acc + s.max_players,
             0,
         );
 
-        if (this.totalPlayers > 0) {
-            const nonZero = this.activeEntries.filter(
-                (e) => e.playersTotal > 0,
-            );
-            this.heatEntries = nonZero.map((entry, idx) => ({
+        const positiveEntries = this.activeEntries.filter(
+            (e) => e.playersTotal > 0,
+        );
+        this.heatTotalPlayers = positiveEntries.reduce(
+            (acc, e) => acc + e.playersTotal,
+            0,
+        );
+        if (this.heatTotalPlayers > 0) {
+            this.heatEntries = positiveEntries.map((entry, idx) => ({
                 ...entry,
                 color: HEAT_PALETTE[idx % HEAT_PALETTE.length],
-                ratio: entry.playersTotal / this.totalPlayers,
+                ratio: entry.playersTotal / this.heatTotalPlayers,
             }));
         } else {
             this.heatEntries = [];
@@ -249,6 +254,10 @@ export class MapsCanvas extends BaseCanvas {
         }
 
         const maxLineW = CONTENT_W - CARD_PAD_X * 2;
+        const maxChipTextW = Math.max(
+            0,
+            maxLineW - HEAT_LEGEND_SWATCH_SIZE - HEAT_LEGEND_SWATCH_GAP,
+        );
         const legendFont = buildCanvasFont(
             9,
             CANVAS_FONT.weight.normal,
@@ -257,7 +266,8 @@ export class MapsCanvas extends BaseCanvas {
         ctx.font = legendFont;
 
         const chips: LegendChip[] = this.heatEntries.map((entry) => {
-            const text = `${entry.order} ${getMapShortName(entry.map.id)} (${entry.servers.length}服 · ${entry.playersTotal}/${entry.capacityTotal})`;
+            const rawText = `${entry.order} ${getMapShortName(entry.map.id)} (${entry.servers.length}服 · ${entry.playersTotal}/${entry.capacityTotal})`;
+            const text = truncate(ctx, rawText, maxChipTextW);
             const textW = Math.ceil(ctx.measureText(text).width);
             return {
                 text,
@@ -268,7 +278,11 @@ export class MapsCanvas extends BaseCanvas {
         });
 
         if (this.idleEntries.length > 0) {
-            const idleText = `其余 ${this.idleEntries.length} 张空闲待命`;
+            const idleText = truncate(
+                ctx,
+                `其余 ${this.idleEntries.length} 张空闲待命`,
+                maxChipTextW,
+            );
             const textW = Math.ceil(ctx.measureText(idleText).width);
             chips.push({
                 text: idleText,
@@ -367,7 +381,7 @@ export class MapsCanvas extends BaseCanvas {
         if (this.entries.length === 0) {
             y += EMPTY_CARD_H + SECTION_GAP;
         } else {
-            if (this.totalPlayers > 0 && this.heatEntries.length > 0) {
+            if (this.heatTotalPlayers > 0 && this.heatEntries.length > 0) {
                 y += this.heatCardHeight() + SECTION_GAP;
             }
             y += SECTION_HEADER_H + SECTION_HEADER_TO_BODY_GAP;
@@ -469,7 +483,7 @@ export class MapsCanvas extends BaseCanvas {
     }
 
     private renderHeatStrip(ctx: Canvas2DContext, y: number): number {
-        if (this.totalPlayers <= 0 || this.heatEntries.length === 0) {
+        if (this.heatTotalPlayers <= 0 || this.heatEntries.length === 0) {
             return y;
         }
 
@@ -497,7 +511,7 @@ export class MapsCanvas extends BaseCanvas {
         ctx.fillStyle = CANVAS_COLORS.TEXT_MUTED;
         drawInkCenteredText(
             ctx,
-            `TOTAL ${this.totalPlayers} PLAYERS`,
+            `TOTAL ${this.heatTotalPlayers} PLAYERS`,
             innerX + innerW,
             headerMidY,
         );
@@ -512,6 +526,7 @@ export class MapsCanvas extends BaseCanvas {
         ctx.clip();
 
         let cursorX = innerX;
+        let prevSegW = 0;
         this.heatEntries.forEach((entry, idx) => {
             const isLast = idx === this.heatEntries.length - 1;
             const segW = isLast
@@ -522,7 +537,7 @@ export class MapsCanvas extends BaseCanvas {
                 ctx.fillStyle = entry.color;
                 ctx.fillRect(cursorX, barY, segW, HEAT_BAR_H);
 
-                if (idx > 0) {
+                if (prevSegW >= 3 && segW >= 3) {
                     ctx.fillStyle = CANVAS_COLORS.BG;
                     ctx.fillRect(cursorX, barY, 1, HEAT_BAR_H);
                 }
@@ -546,6 +561,7 @@ export class MapsCanvas extends BaseCanvas {
                     ctx.textAlign = 'left';
                 }
                 cursorX += segW;
+                prevSegW = segW;
             }
         });
         ctx.restore();
@@ -591,8 +607,9 @@ export class MapsCanvas extends BaseCanvas {
         return y + cardH + SECTION_GAP;
     }
 
+    /** 渲染地图轮换池（含运行中卡片与空闲待命行） */
     private renderActiveSection(ctx: Canvas2DContext, y: number): number {
-        if (this.activeEntries.length === 0) {
+        if (this.entries.length === 0) {
             return y;
         }
 

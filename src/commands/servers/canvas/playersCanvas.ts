@@ -67,6 +67,21 @@ const ROSTER_TAG_H = 26;
 const ROSTER_CUT = 4;
 const MOD_BADGE_W = 30;
 const MOD_BADGE_H = 15;
+const PLATE_PAD_L = 9;
+const PLATE_PAD_R = 9;
+const MOD_BADGE_GAP = 6;
+const MOD_BADGE_PAD_R = 6;
+
+const NORMAL_PLAYER_FONT = buildCanvasFont(
+    CANVAS_FONT.size.sm,
+    CANVAS_FONT.weight.normal,
+    'mono',
+);
+const MOD_PLAYER_FONT = buildCanvasFont(
+    CANVAS_FONT.size.sm,
+    CANVAS_FONT.weight.bold,
+    'mono',
+);
 
 const STANDBY_ROW_H = 34;
 const STANDBY_ROW_GAP = 6;
@@ -183,21 +198,17 @@ export class PlayersCanvas extends BaseCanvas {
         const cardInnerW = CONTENT_W - CARD_PAD_X * 2;
         const trackW =
             (cardInnerW - ROSTER_GAP_X * (ROSTER_COLS - 1)) / ROSTER_COLS;
-        const nameFont = buildCanvasFont(
-            CANVAS_FONT.size.sm,
-            CANVAS_FONT.weight.bold,
-            'mono',
-        );
-        ctx.font = nameFont;
-
         const rows: RosterPlate[][] = [];
         let curRow: RosterPlate[] = [];
         let curCol = 0;
 
         for (const name of players) {
             const isMod = this.isModerator(name);
-            const display = isMod ? `★ ${name}` : name;
-            const chromeW = isMod ? 9 + 6 + MOD_BADGE_W + 8 : 9 + 9;
+            const display = isMod ? `${this.moderatorBadge} ${name}` : name;
+            const chromeW = isMod
+                ? PLATE_PAD_L + MOD_BADGE_GAP + MOD_BADGE_W + MOD_BADGE_PAD_R
+                : PLATE_PAD_L + PLATE_PAD_R;
+            ctx.font = isMod ? MOD_PLAYER_FONT : NORMAL_PLAYER_FONT;
             const neededW = ctx.measureText(display).width + chromeW;
 
             let span = 1;
@@ -229,10 +240,9 @@ export class PlayersCanvas extends BaseCanvas {
     }
 
     private rosterCardHeight(rowCount: number): number {
+        const effectiveRows = Math.max(1, rowCount);
         const gridH =
-            rowCount > 0
-                ? rowCount * ROSTER_TAG_H + (rowCount - 1) * ROSTER_GAP_Y
-                : 0;
+            effectiveRows * ROSTER_TAG_H + (effectiveRows - 1) * ROSTER_GAP_Y;
         return (
             CARD_PAD_Y +
             CARD_HEADER_H +
@@ -282,7 +292,7 @@ export class PlayersCanvas extends BaseCanvas {
             totalPlayers += server.current_players;
             totalCap += server.max_players;
 
-            if (players.length > 0) {
+            if (server.current_players > 0 || players.length > 0) {
                 const modCount = players.reduce(
                     (acc, name) => acc + (this.isModerator(name) ? 1 : 0),
                     0,
@@ -295,7 +305,10 @@ export class PlayersCanvas extends BaseCanvas {
                     nodeCode,
                     server,
                     players,
-                    plateRows: this.layoutRosterPlates(ctx, players),
+                    plateRows:
+                        players.length > 0
+                            ? this.layoutRosterPlates(ctx, players)
+                            : [],
                     modCount,
                     mapShort,
                     duration,
@@ -458,7 +471,7 @@ export class PlayersCanvas extends BaseCanvas {
             },
             {
                 label: '管理员',
-                value: `★ ${this.totalMods}`,
+                value: `${this.moderatorBadge} ${this.totalMods}`,
                 valueColor: CANVAS_COLORS.AMBER_500,
             },
             {
@@ -504,23 +517,19 @@ export class PlayersCanvas extends BaseCanvas {
         this.drawClippedLeftBar(ctx, x, y, w, h, ROSTER_CUT, accentColor, 2);
 
         const midY = y + h / 2;
-        const textX = x + 9;
+        const textX = x + PLATE_PAD_L;
 
         if (isMod) {
-            const badgeX = x + w - MOD_BADGE_W - 6;
+            const badgeX = x + w - MOD_BADGE_W - MOD_BADGE_PAD_R;
             const badgeY = y + (h - MOD_BADGE_H) / 2;
-            const maxNameW = Math.max(24, badgeX - textX - 6);
+            const maxNameW = Math.max(24, badgeX - textX - MOD_BADGE_GAP);
 
-            ctx.font = buildCanvasFont(
-                CANVAS_FONT.size.sm,
-                CANVAS_FONT.weight.bold,
-                'mono',
-            );
+            ctx.font = MOD_PLAYER_FONT;
             ctx.fillStyle = CANVAS_COLORS.AMBER_400;
             ctx.textAlign = 'left';
             drawInkCenteredText(
                 ctx,
-                truncate(ctx, `★ ${playerName}`, maxNameW),
+                truncate(ctx, `${this.moderatorBadge} ${playerName}`, maxNameW),
                 textX,
                 midY,
             );
@@ -538,12 +547,8 @@ export class PlayersCanvas extends BaseCanvas {
                 badgeY + MOD_BADGE_H / 2,
             );
         } else {
-            const maxNameW = Math.max(24, w - 16);
-            ctx.font = buildCanvasFont(
-                CANVAS_FONT.size.sm,
-                CANVAS_FONT.weight.normal,
-                'mono',
-            );
+            const maxNameW = Math.max(24, w - PLATE_PAD_L - PLATE_PAD_R);
+            ctx.font = NORMAL_PLAYER_FONT;
             ctx.fillStyle = CANVAS_COLORS.TEXT;
             ctx.textAlign = 'left';
             drawInkCenteredText(
@@ -629,7 +634,10 @@ export class PlayersCanvas extends BaseCanvas {
         drawInkCenteredText(ctx, entry.nodeCode, cursorX, midY);
         cursorX += ctx.measureText(entry.nodeCode).width + 8;
 
-        const modText = entry.modCount > 0 ? `★ ${entry.modCount} MOD` : '';
+        const modText =
+            entry.modCount > 0
+                ? `${this.moderatorBadge} ${entry.modCount} MOD`
+                : '';
         const modTotalW = modText
             ? 10 + measureMiniTagWidth(ctx, modText, 8.5)
             : 0;
@@ -690,22 +698,53 @@ export class PlayersCanvas extends BaseCanvas {
             const gridX0 = CONTENT_X + CARD_PAD_X;
             const gridY0 = y + CARD_PAD_Y + CARD_HEADER_H + HEADER_TO_GRID_GAP;
 
-            entry.plateRows.forEach((rowPlates, rowIdx) => {
-                const py = gridY0 + rowIdx * (ROSTER_TAG_H + ROSTER_GAP_Y);
-                for (const plate of rowPlates) {
-                    const px = gridX0 + plate.col * (plateW + ROSTER_GAP_X);
-                    const pw =
-                        plate.span * plateW + (plate.span - 1) * ROSTER_GAP_X;
-                    this.renderPlayerPlate(
-                        ctx,
-                        px,
-                        py,
-                        pw,
-                        ROSTER_TAG_H,
-                        plate.name,
-                    );
-                }
-            });
+            if (entry.plateRows.length === 0) {
+                ctx.save();
+                chamferRectPath(
+                    ctx,
+                    gridX0,
+                    gridY0,
+                    cardInnerW,
+                    ROSTER_TAG_H,
+                    ROSTER_CUT,
+                );
+                ctx.fillStyle = CANVAS_COLORS.BG_OVERLAY_WEAK;
+                ctx.fill();
+                ctx.lineWidth = 1;
+                ctx.strokeStyle = CANVAS_COLORS.BORDER_WEAK;
+                ctx.stroke();
+                ctx.font = buildCanvasFont(
+                    CANVAS_FONT.size.sm,
+                    CANVAS_FONT.weight.normal,
+                    'sans',
+                );
+                ctx.fillStyle = CANVAS_COLORS.TEXT_MUTED;
+                ctx.textAlign = 'center';
+                drawInkCenteredText(
+                    ctx,
+                    `玩家名单暂不可用（共 ${entry.server.current_players} 人在线）`,
+                    gridX0 + cardInnerW / 2,
+                    gridY0 + ROSTER_TAG_H / 2,
+                );
+                ctx.restore();
+            } else {
+                entry.plateRows.forEach((rowPlates, rowIdx) => {
+                    const py = gridY0 + rowIdx * (ROSTER_TAG_H + ROSTER_GAP_Y);
+                    for (const plate of rowPlates) {
+                        const px = gridX0 + plate.col * (plateW + ROSTER_GAP_X);
+                        const pw =
+                            plate.span * plateW + (plate.span - 1) * ROSTER_GAP_X;
+                        this.renderPlayerPlate(
+                            ctx,
+                            px,
+                            py,
+                            pw,
+                            ROSTER_TAG_H,
+                            plate.name,
+                        );
+                    }
+                });
+            }
 
             y += cardH;
             if (i < this.occupiedEntries.length - 1) {

@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { MapsCanvas } from './mapsCanvas';
 import { OnlineServerItem, IMapDataItem } from '../types/types';
 
+const drawnTexts: string[] = [];
+
 // Mock canvas backend to avoid loading native renderer.
 const makeCtx = () => ({
     fillStyle: '',
@@ -10,8 +12,10 @@ const makeCtx = () => ({
     textAlign: '',
     textBaseline: '',
     fillRect: vi.fn(),
-    fillText: vi.fn(),
-    measureText: vi.fn().mockReturnValue({ width: 100 }),
+    fillText: vi.fn((text: string) => {
+        drawnTexts.push(text);
+    }),
+    measureText: vi.fn((text: string) => ({ width: text.length * 6 })),
     beginPath: vi.fn(),
     moveTo: vi.fn(),
     lineTo: vi.fn(),
@@ -57,6 +61,7 @@ describe('MapsCanvas', () => {
     ] as IMapDataItem[];
 
     beforeEach(() => {
+        drawnTexts.length = 0;
         mapsCanvas = new MapsCanvas(mockServers, mockMaps, 'test.png');
     });
 
@@ -78,5 +83,69 @@ describe('MapsCanvas', () => {
     it('should render with empty data without throwing', async () => {
         const empty = new MapsCanvas([], [], 'empty.png');
         await expect(empty.render()).resolves.toContain('empty.png');
+    });
+
+    it('should render rotation pool header and STANDBY rows when all maps are idle', async () => {
+        const allIdle = new MapsCanvas([], mockMaps, 'all-idle.png');
+        await allIdle.render();
+
+        expect(drawnTexts).toContain('地图轮换池');
+        expect(
+            drawnTexts.filter((text) => text === 'STANDBY'),
+        ).toHaveLength(mockMaps.length);
+    });
+
+    it('should include servers running unlisted maps in global telemetry totals', async () => {
+        const servers = [
+            {
+                name: 'Alpha',
+                address: '10.0.0.1',
+                port: 1234,
+                map_id: 'maps/test_map',
+                current_players: 10,
+                max_players: 20,
+            },
+            {
+                name: 'Unlisted',
+                address: '10.0.0.2',
+                port: 1235,
+                map_id: 'maps/unlisted_map',
+                current_players: 8,
+                max_players: 32,
+            },
+        ] as OnlineServerItem[];
+        const canvas = new MapsCanvas(servers, [mockMaps[0]], 'unlisted.png');
+        await canvas.render();
+
+        expect(drawnTexts).toContain('18 / 52');
+        expect(drawnTexts).toContain('35%');
+        expect(drawnTexts).toContain('TOTAL 10 PLAYERS');
+        expect(drawnTexts).toContain('01 · 10人 (100%)');
+    });
+
+    it('should exclude negative player counts from heat bar denominator', async () => {
+        const servers = [
+            {
+                name: 'Alpha',
+                address: '10.0.0.1',
+                port: 1234,
+                map_id: 'maps/test_map',
+                current_players: 10,
+                max_players: 20,
+            },
+            {
+                name: 'Negative',
+                address: '10.0.0.2',
+                port: 1235,
+                map_id: 'maps/idle_map',
+                current_players: -5,
+                max_players: 20,
+            },
+        ] as OnlineServerItem[];
+        const canvas = new MapsCanvas(servers, mockMaps, 'negative.png');
+        await canvas.render();
+
+        expect(drawnTexts).toContain('TOTAL 10 PLAYERS');
+        expect(drawnTexts).toContain('01 · 10人 (100%)');
     });
 });

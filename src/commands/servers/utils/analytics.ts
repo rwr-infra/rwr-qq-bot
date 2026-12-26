@@ -29,8 +29,15 @@ const parseDayLabelEndMs = (label: string, nowMs: number): number | null => {
     }
 
     const nowDate = new Date(nowMs);
+    const nowYear = nowDate.getFullYear();
+    const nowMonth = nowDate.getMonth() + 1;
+    const nowDay = nowDate.getDate();
+    const targetYear =
+        month > nowMonth || (month === nowMonth && day > nowDay)
+            ? nowYear - 1
+            : nowYear;
     const candidate = new Date(
-        nowDate.getFullYear(),
+        targetYear,
         month - 1,
         day,
         23,
@@ -39,20 +46,18 @@ const parseDayLabelEndMs = (label: string, nowMs: number): number | null => {
         999,
     );
     if (
+        candidate.getFullYear() !== targetYear ||
         candidate.getMonth() !== month - 1 ||
         candidate.getDate() !== day
     ) {
         return null;
-    }
-    if (candidate.getTime() > nowMs + ONE_DAY_MS) {
-        candidate.setFullYear(candidate.getFullYear() - 1);
     }
     return candidate.getTime();
 };
 
 /**
  * 判断服务器统计记录是否已超过 7 天不活跃(脏数据)。
- * 优先使用精确 lastSeenAt；旧记录无该字段时回退到 daysData 末日日期；二者皆缺时不误删。
+ * 优先使用精确 lastSeenAt；旧记录无该字段时回退到 daysData 中最新的有效日期；二者皆缺时不误删。
  */
 export const isServerAnalyticsRecordStale = (
     record: IServerAnalyticsRecord,
@@ -67,12 +72,21 @@ export const isServerAnalyticsRecordStale = (
 
     const daysData = record.daysData;
     if (Array.isArray(daysData) && daysData.length > 0) {
-        const lastDayEndMs = parseDayLabelEndMs(
-            daysData[daysData.length - 1].date,
-            now,
-        );
-        if (lastDayEndMs !== null) {
-            return now - lastDayEndMs > SERVER_INACTIVE_TTL_MS;
+        let latestDayEndMs: number | null = null;
+        for (const entry of daysData) {
+            if (!entry || typeof entry.date !== 'string') {
+                continue;
+            }
+            const parsed = parseDayLabelEndMs(entry.date, now);
+            if (
+                parsed !== null &&
+                (latestDayEndMs === null || parsed > latestDayEndMs)
+            ) {
+                latestDayEndMs = parsed;
+            }
+        }
+        if (latestDayEndMs !== null) {
+            return now - latestDayEndMs > SERVER_INACTIVE_TTL_MS;
         }
     }
 

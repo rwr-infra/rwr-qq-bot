@@ -110,7 +110,7 @@ function buildMapStartedAtMap(serverList: OnlineServerItem[]): Map<string, numbe
     return new Map(
         serverList.map((s) => [
             `${s.address}:${s.port}`,
-            serverHistoryCache.getMapStartedAt(s.address, s.port),
+            serverHistoryCache.getMapStartedAt(s.address, s.port, s.map_id),
         ]),
     );
 }

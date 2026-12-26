@@ -491,8 +491,20 @@ export function renderTacticalHeader(
         sectionGap = CANVAS_SPACE[4],
     } = options;
 
+    const prevFont = ctx.font;
     ctx.save();
     ctx.textAlign = 'left';
+
+    // 先度量右侧徽章宽度, 为主标题预留水平空间避免绘制到徽章下方
+    const badgeTitleFont = buildCanvasFont(8.5, CANVAS_FONT.weight.bold, 'mono');
+    let badgeW = 0;
+    if (badge) {
+        ctx.font = badgeTitleFont;
+        const badgeTitleW = ctx.measureText(badge.title).width;
+        const badgeValW = measureSegmentsWidth(ctx, badge.valueSegments);
+        badgeW = Math.max(124, Math.ceil(Math.max(badgeTitleW, badgeValW)) + 28);
+    }
+    const titleMaxW = badge ? Math.max(40, w - badgeW - 16) : w;
 
     // 眉标琥珀金短横 + 等宽大写标签
     ctx.fillStyle = CANVAS_COLORS.AMBER_500;
@@ -501,9 +513,33 @@ export function renderTacticalHeader(
     ctx.textBaseline = 'middle';
     ctx.fillText(eyebrow, x + 22, y + 7);
 
-    // 主标题
+    // 主标题(受 titleMaxW 水平预算约束, 超宽则截断并停止后续分段)
     ctx.textBaseline = 'top';
-    drawSegments(ctx, x, y + 20, titleSegments, 'left');
+    let titleX = x;
+    let remainingTitleW = titleMaxW;
+    for (const seg of titleSegments) {
+        if (remainingTitleW <= 0) break;
+        ctx.font = seg.font;
+        const segW = ctx.measureText(seg.text).width;
+        if (segW <= remainingTitleW) {
+            ctx.fillStyle = seg.color;
+            ctx.fillText(seg.text, titleX, y + 20);
+            titleX += segW;
+            remainingTitleW -= segW;
+        } else {
+            if (remainingTitleW >= ctx.measureText('…').width) {
+                const clipped = truncate(ctx, seg.text, remainingTitleW);
+                ctx.save();
+                ctx.beginPath();
+                ctx.rect(titleX, y, remainingTitleW, height);
+                ctx.clip();
+                ctx.fillStyle = seg.color;
+                ctx.fillText(clipped, titleX, y + 20);
+                ctx.restore();
+            }
+            break;
+        }
+    }
 
     // 副标题(可选)
     if (subtitleSegments && subtitleSegments.length > 0) {
@@ -518,11 +554,6 @@ export function renderTacticalHeader(
 
     // 右侧切角状态徽章(可选)
     if (badge) {
-        const titleFont = buildCanvasFont(8.5, CANVAS_FONT.weight.bold, 'mono');
-        ctx.font = titleFont;
-        const titleW = ctx.measureText(badge.title).width;
-        const valW = measureSegmentsWidth(ctx, badge.valueSegments);
-        const badgeW = Math.max(124, Math.ceil(Math.max(titleW, valW)) + 28);
         const badgeH = 44;
         const badgeX = x + w - badgeW;
         const badgeY = y + 16;
@@ -537,7 +568,7 @@ export function renderTacticalHeader(
         ctx.fillStyle = badge.accentColor;
         ctx.fillRect(badgeX + 10, badgeY + 9, 2, badgeH - 18);
 
-        ctx.font = titleFont;
+        ctx.font = badgeTitleFont;
         ctx.fillStyle = CANVAS_COLORS.TEXT_MUTED;
         ctx.textAlign = 'left';
         drawInkCenteredText(ctx, badge.title, badgeX + 18, badgeY + 13);
@@ -559,6 +590,7 @@ export function renderTacticalHeader(
     ctx.fillRect(x, dividerY - 1, 112, 2);
 
     ctx.restore();
+    ctx.font = prevFont;
     return y + height + sectionGap;
 }
 
@@ -602,22 +634,29 @@ export function renderTelemetryStrip(
         ctx.stroke();
 
         const midY = y + TELEMETRY_STRIP_H / 2;
+        const innerW = Math.max(0, cellW - 24);
+        const maxLabelW = Math.max(0, innerW * 0.55);
+
         ctx.textAlign = 'left';
         ctx.font = buildCanvasFont(9.5, CANVAS_FONT.weight.normal, 'mono');
         ctx.fillStyle = CANVAS_COLORS.TEXT_MUTED;
-        const labelW = ctx.measureText(cell.label).width;
-        drawInkCenteredText(ctx, cell.label, cx + 12, midY);
+        const labelText = maxLabelW > 0 ? truncate(ctx, cell.label, maxLabelW) : '';
+        const labelW = labelText ? ctx.measureText(labelText).width : 0;
+        const renderedLabelW = labelText && labelW <= innerW ? labelW : 0;
+        if (renderedLabelW > 0) {
+            drawInkCenteredText(ctx, labelText, cx + 12, midY);
+        }
 
-        ctx.textAlign = 'right';
-        ctx.font = buildCanvasFont(11.5, CANVAS_FONT.weight.bold, 'mono');
-        ctx.fillStyle = cell.valueColor ?? CANVAS_COLORS.TEXT;
-        const maxValW = Math.max(36, cellW - 24 - labelW - 10);
-        drawInkCenteredText(
-            ctx,
-            truncate(ctx, cell.value, maxValW),
-            cx + cellW - 12,
-            midY,
-        );
+        const maxValW = Math.max(0, innerW - renderedLabelW - 10);
+        if (maxValW > 0) {
+            ctx.textAlign = 'right';
+            ctx.font = buildCanvasFont(11.5, CANVAS_FONT.weight.bold, 'mono');
+            ctx.fillStyle = cell.valueColor ?? CANVAS_COLORS.TEXT;
+            const valText = truncate(ctx, cell.value, maxValW);
+            if (ctx.measureText(valText).width <= maxValW) {
+                drawInkCenteredText(ctx, valText, cx + cellW - 12, midY);
+            }
+        }
     });
     ctx.restore();
 
@@ -682,8 +721,11 @@ export function measureMiniTagWidth(
     text: string,
     fontPt = 8.5,
 ): number {
+    const prevFont = ctx.font;
     ctx.font = buildCanvasFont(fontPt, CANVAS_FONT.weight.bold, 'mono');
-    return Math.ceil(ctx.measureText(text).width) + 12;
+    const width = Math.ceil(ctx.measureText(text).width) + 12;
+    ctx.font = prevFont;
+    return width;
 }
 
 export function renderMiniTag(
@@ -699,6 +741,7 @@ export function renderMiniTag(
     const w = measureMiniTagWidth(ctx, text, fontPt);
     const drawX = options.align === 'right' ? x - w : x;
 
+    const prevFont = ctx.font;
     ctx.save();
     ctx.fillStyle = colorWithAlpha(accentColor, 0.14);
     ctx.fillRect(drawX, y, w, h);
@@ -711,6 +754,7 @@ export function renderMiniTag(
     ctx.textAlign = 'center';
     drawInkCenteredText(ctx, text, drawX + w / 2, y + h / 2);
     ctx.restore();
+    ctx.font = prevFont;
 
     return w;
 }
@@ -734,28 +778,65 @@ export function renderOfflineAlertBar(
     ctx.lineWidth = 1;
     ctx.stroke();
 
+    // 左侧 3px 绯红强调竖条(裁剪至切角路径)
+    chamferRectPath(ctx, x, y, w, h, CANVAS_CHAMFER.sm);
+    ctx.clip();
     ctx.fillStyle = CANVAS_COLORS.DANGER;
     ctx.fillRect(x, y, 3, h);
 
+    const padL = 14;
+    const padR = 14;
+    const colGap = 12;
     const midY = y + h / 2;
-    ctx.textAlign = 'left';
-    ctx.font = buildCanvasFont(
+
+    // 右列: agoText (上限 w * 0.25)
+    const agoFont = buildCanvasFont(10.5, CANVAS_FONT.weight.bold, 'mono');
+    ctx.font = agoFont;
+    const maxAgoW = Math.max(0, w * 0.25);
+    const agoDrawn = maxAgoW > 0 ? truncate(ctx, agoText, maxAgoW) : '';
+    const agoW = agoDrawn ? ctx.measureText(agoDrawn).width : 0;
+    const rightStart = x + w - padR - agoW;
+
+    // 左列: name (上限 w * 0.42)
+    const nameFont = buildCanvasFont(
         CANVAS_FONT.size.sm,
         CANVAS_FONT.weight.bold,
         'sans',
     );
-    ctx.fillStyle = CANVAS_COLORS.TEXT;
-    drawInkCenteredText(ctx, truncate(ctx, name, w * 0.44), x + 14, midY);
+    ctx.font = nameFont;
+    const maxNameW = Math.max(0, w * 0.42);
+    const nameDrawn = maxNameW > 0 ? truncate(ctx, name, maxNameW) : '';
+    const nameW = nameDrawn ? ctx.measureText(nameDrawn).width : 0;
+    const leftEnd = x + padL + nameW;
 
-    ctx.textAlign = 'center';
-    ctx.font = buildCanvasFont(10.5, CANVAS_FONT.weight.normal, 'mono');
-    ctx.fillStyle = CANVAS_COLORS.TEXT_MUTED;
-    drawInkCenteredText(ctx, middleText, x + w * 0.58, midY);
+    ctx.textAlign = 'left';
+    ctx.font = nameFont;
+    ctx.fillStyle = CANVAS_COLORS.TEXT;
+    if (nameDrawn) {
+        drawInkCenteredText(ctx, nameDrawn, x + padL, midY);
+    }
 
     ctx.textAlign = 'right';
-    ctx.font = buildCanvasFont(10.5, CANVAS_FONT.weight.bold, 'mono');
+    ctx.font = agoFont;
     ctx.fillStyle = CANVAS_COLORS.DANGER;
-    drawInkCenteredText(ctx, agoText, x + w - 14, midY);
+    if (agoDrawn) {
+        drawInkCenteredText(ctx, agoDrawn, x + w - padR, midY);
+    }
+
+    // 中列: 严格限定在 [leftEnd + colGap, rightStart - colGap] 之间, 绝不与左右列重叠
+    const midLeft = leftEnd + colGap;
+    const midRight = rightStart - colGap;
+    const maxMidW = midRight - midLeft;
+    if (middleText && maxMidW > 0) {
+        const midFont = buildCanvasFont(10.5, CANVAS_FONT.weight.normal, 'mono');
+        ctx.font = midFont;
+        const midDrawn = truncate(ctx, middleText, maxMidW);
+        if (ctx.measureText(midDrawn).width <= maxMidW) {
+            ctx.textAlign = 'center';
+            ctx.fillStyle = CANVAS_COLORS.TEXT_MUTED;
+            drawInkCenteredText(ctx, midDrawn, (midLeft + midRight) / 2, midY);
+        }
+    }
     ctx.restore();
 }
 
@@ -780,29 +861,39 @@ export function renderMapPlate(
     const h = options.height ?? 26;
     const fontPt = options.fontPt ?? 12;
     const maxW = options.maxW ?? 220;
-    const dur =
+    const rawDur =
         options.duration && options.duration !== '-' ? options.duration : '';
 
     const mapFont = buildCanvasFont(fontPt, CANVAS_FONT.weight.bold, 'mono');
     const durFont = buildCanvasFont(9.5, CANVAS_FONT.weight.normal, 'mono');
     const padL = 11;
     const padR = 10;
+    const innerW = Math.max(0, maxW - padL - padR);
+    const minMapW = 40;
 
     ctx.save();
+    let durText = '';
     let durW = 0;
-    if (dur) {
+    if (rawDur) {
         ctx.font = durFont;
-        durW = ctx.measureText(` · ${dur}`).width;
+        const candidateText = ` · ${rawDur}`;
+        const candidateW = ctx.measureText(candidateText).width;
+        if (candidateW + minMapW <= innerW) {
+            durText = candidateText;
+            durW = candidateW;
+        }
     }
 
+    const mapMaxW = Math.max(0, innerW - durW);
     ctx.font = mapFont;
-    const mapText = truncate(
-        ctx,
-        mapName || '-',
-        Math.max(40, maxW - padL - padR - durW),
-    );
-    const mapW = ctx.measureText(mapText).width;
-    const totalW = Math.ceil(padL + mapW + durW + padR);
+    const mapText = mapMaxW > 0 ? truncate(ctx, mapName || '-', mapMaxW) : '';
+    const mapW = mapText ? ctx.measureText(mapText).width : 0;
+    const totalW = Math.max(0, Math.min(maxW, Math.ceil(padL + mapW + durW + padR)));
+    if (totalW <= 0) {
+        ctx.restore();
+        return 0;
+    }
+
     const drawX = options.align === 'right' ? anchorX - totalW : anchorX;
     const drawY = midY - h / 2;
 
@@ -813,21 +904,23 @@ export function renderMapPlate(
     ctx.strokeStyle = colorWithAlpha(CANVAS_COLORS.AMBER_500, 0.45);
     ctx.stroke();
 
-    // 左侧 3px 琥珀金强调竖条(裁剪至切角)
+    // 左侧 3px 琥珀金强调竖条(裁剪至切角, 同时保证极窄 maxW 下文本零溢出)
     chamferRectPath(ctx, drawX, drawY, totalW, h, 4);
     ctx.clip();
     ctx.fillStyle = CANVAS_COLORS.AMBER_500;
     ctx.fillRect(drawX, drawY, 3, h);
 
-    ctx.textAlign = 'left';
-    ctx.font = mapFont;
-    ctx.fillStyle = CANVAS_COLORS.AMBER_400;
-    drawInkCenteredText(ctx, mapText, drawX + padL, midY);
+    if (mapText) {
+        ctx.textAlign = 'left';
+        ctx.font = mapFont;
+        ctx.fillStyle = CANVAS_COLORS.AMBER_400;
+        drawInkCenteredText(ctx, mapText, drawX + padL, midY);
+    }
 
-    if (dur) {
+    if (durText) {
         ctx.font = durFont;
         ctx.fillStyle = CANVAS_COLORS.TEXT_MUTED;
-        drawInkCenteredText(ctx, ` · ${dur}`, drawX + padL + mapW, midY);
+        drawInkCenteredText(ctx, durText, drawX + padL + mapW, midY);
     }
     ctx.restore();
     return totalW;

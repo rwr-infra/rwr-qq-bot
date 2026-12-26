@@ -90,10 +90,20 @@ class ServerHistoryCacheService {
         }
     }
 
-    getMapStartedAt(address: string, port: number): number | null {
+    getMapStartedAt(
+        address: string,
+        port: number,
+        mapId?: string,
+    ): number | null {
         const key = this.getServerKey(address, port);
         const entry = this.mapStartTimes.get(key);
-        return entry ? entry.startedAt : null;
+        if (!entry) {
+            return null;
+        }
+        if (mapId !== undefined && entry.mapId !== mapId) {
+            return null;
+        }
+        return entry.startedAt;
     }
 
     getStats(): { snapshotCount: number } {
