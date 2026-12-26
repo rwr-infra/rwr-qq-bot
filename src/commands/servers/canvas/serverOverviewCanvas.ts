@@ -530,7 +530,7 @@ export class ServerOverviewCanvas extends BaseCanvas {
             ctx,
             y,
             '服务器详情',
-            `${count} ACTIVE`,
+            `${count} ONLINE`,
             {
                 x: CONTENT_X,
                 rightX: CONTENT_RIGHT,

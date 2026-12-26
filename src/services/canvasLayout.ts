@@ -164,29 +164,42 @@ export function renderTelemetryRail(
     ctx.fillStyle = CANVAS_COLORS.RAIL_BORDER;
     ctx.fillRect(CANVAS_RAIL_W - 1, 0, 1, height);
 
-    // 中间金色短竖条
-    const barH = Math.min(42, Math.max(18, height * 0.1));
-    ctx.fillStyle = CANVAS_COLORS.AMBER_500;
-    ctx.fillRect((CANVAS_RAIL_W - 3) / 2, (height - barH) / 2, 3, barH);
-
     // 上下竖排英文标识
     ctx.font = buildCanvasFont(8, CANVAS_FONT.weight.bold, 'mono');
     ctx.fillStyle = CANVAS_COLORS.AMBER_500;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
+    const topLabelY = 62;
+    const topLabelHalf = ctx.measureText(topLabel).width / 2;
     ctx.save();
-    ctx.translate(CANVAS_RAIL_W / 2, 62);
+    ctx.translate(CANVAS_RAIL_W / 2, topLabelY);
     ctx.rotate(-Math.PI / 2);
     ctx.fillText(topLabel, 0, 0);
     ctx.restore();
 
-    if (height >= 260) {
+    const showBottomLabel = height >= 260;
+    const bottomLabelY = height - 68;
+    const bottomLabelHalf = showBottomLabel
+        ? ctx.measureText(bottomLabel).width / 2
+        : 0;
+    if (showBottomLabel) {
         ctx.save();
-        ctx.translate(CANVAS_RAIL_W / 2, height - 68);
+        ctx.translate(CANVAS_RAIL_W / 2, bottomLabelY);
         ctx.rotate(-Math.PI / 2);
         ctx.fillText(bottomLabel, 0, 0);
         ctx.restore();
+    }
+
+    // 中间金色短竖条: 仅在与上下竖排标签有足够间距时绘制(避免矮画布重叠)
+    const barH = Math.min(42, Math.max(18, height * 0.1));
+    const barY = (height - barH) / 2;
+    const clearsTop = barY >= topLabelY + topLabelHalf + 12;
+    const clearsBottom =
+        !showBottomLabel ||
+        barY + barH <= bottomLabelY - bottomLabelHalf - 12;
+    if (clearsTop && clearsBottom) {
+        ctx.fillRect((CANVAS_RAIL_W - 3) / 2, barY, 3, barH);
     }
     ctx.restore();
 }
