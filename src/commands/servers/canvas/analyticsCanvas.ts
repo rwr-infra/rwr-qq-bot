@@ -330,7 +330,12 @@ export class AnalyticsCanvas extends BaseCanvas {
         }
 
         const badgeTitle = '7D 最高峰值';
-        ctx.font = buildCanvasFont(8, CANVAS_FONT.weight.bold, 'mono');
+        const badgeTitleFont = buildCanvasFont(
+            8.5,
+            CANVAS_FONT.weight.bold,
+            'mono',
+        );
+        ctx.font = badgeTitleFont;
         const titleW = ctx.measureText(badgeTitle).width;
         const valW = badgeSegments.reduce((acc, seg) => {
             ctx.font = seg.font;
@@ -353,7 +358,7 @@ export class AnalyticsCanvas extends BaseCanvas {
         ctx.fillRect(badgeX + 10, badgeY + 9, 2, badgeH - 18);
 
         ctx.textBaseline = 'alphabetic';
-        ctx.font = buildCanvasFont(8.5, CANVAS_FONT.weight.bold, 'mono');
+        ctx.font = badgeTitleFont;
         ctx.fillStyle = CANVAS_COLORS.TEXT_MUTED;
         const titleMetrics = ctx.measureText(badgeTitle);
         const titleBaselineY =
