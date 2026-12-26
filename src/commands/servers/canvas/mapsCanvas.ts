@@ -96,13 +96,9 @@ const LOAD_BAR_OPTIONS = {
 } as const;
 const LOAD_BAR_W = getSegmentedLoadBarWidth(LOAD_BAR_OPTIONS);
 
-// 空闲待命地图 3 列 chip 网格
-const IDLE_COLS = 3;
-const IDLE_CHIP_H = 34;
-const IDLE_GAP = CANVAS_SPACE[2]; // 8
-const IDLE_CHIP_W = (CONTENT_W - IDLE_GAP * (IDLE_COLS - 1)) / IDLE_COLS; // 264
+// 空闲地图原地待命紧凑行(严格保持 loop 池原序)
+const IDLE_ROW_H = 34;
 const IDLE_ORDER_H = 18;
-const IDLE_ORDER_PAD_X = 6;
 
 const EMPTY_CARD_H = 88;
 const FOOTER_H = 40;
@@ -162,9 +158,7 @@ export class MapsCanvas extends BaseCanvas {
     private heatLegendLines: LegendChip[][] = [];
     private totalPlayers = 0;
     private totalCap = 0;
-    private runningNodeCount = 0;
     private orderPillW = 28;
-    private idleOrderW = 26;
 
     constructor(
         serverList: OnlineServerItem[],
@@ -230,10 +224,6 @@ export class MapsCanvas extends BaseCanvas {
         );
         this.totalCap = this.activeEntries.reduce(
             (acc, e) => acc + e.capacityTotal,
-            0,
-        );
-        this.runningNodeCount = this.activeEntries.reduce(
-            (acc, e) => acc + e.servers.length,
             0,
         );
 
@@ -338,21 +328,13 @@ export class MapsCanvas extends BaseCanvas {
         return ACTIVE_CARD_PAD_Y + ACTIVE_HEADER_H + rowsH + ACTIVE_CARD_PAD_Y;
     }
 
-    private idleGridHeight(): number {
-        if (this.idleEntries.length === 0) {
-            return 0;
-        }
-        const rows = Math.ceil(this.idleEntries.length / IDLE_COLS);
-        return rows * IDLE_CHIP_H + Math.max(0, rows - 1) * IDLE_GAP;
-    }
-
     private prepare(): void {
         this.buildEntries();
 
         const tmp = createCanvas(1, 1);
         const ctx = tmp.getContext('2d');
 
-        // 活跃序号徽章宽
+        // 统一序号徽章宽(活跃与空闲共用，确保轮换池从上到下左侧严格对齐)
         ctx.font = buildCanvasFont(
             ORDER_FONT_PT,
             CANVAS_FONT.weight.bold,
@@ -360,27 +342,12 @@ export class MapsCanvas extends BaseCanvas {
         );
         this.orderPillW = Math.max(
             28,
-            this.activeEntries.reduce(
+            this.entries.reduce(
                 (maxW, e) =>
                     Math.max(
                         maxW,
                         Math.ceil(ctx.measureText(e.order).width) +
                             ORDER_PILL_PAD_X * 2,
-                    ),
-                0,
-            ),
-        );
-
-        // 空闲序号标签宽
-        ctx.font = buildCanvasFont(9, CANVAS_FONT.weight.bold, 'mono');
-        this.idleOrderW = Math.max(
-            26,
-            this.idleEntries.reduce(
-                (maxW, e) =>
-                    Math.max(
-                        maxW,
-                        Math.ceil(ctx.measureText(e.order).width) +
-                            IDLE_ORDER_PAD_X * 2,
                     ),
                 0,
             ),
@@ -403,21 +370,17 @@ export class MapsCanvas extends BaseCanvas {
             if (this.totalPlayers > 0 && this.heatEntries.length > 0) {
                 y += this.heatCardHeight() + SECTION_GAP;
             }
-            if (this.activeEntries.length > 0) {
-                y += SECTION_HEADER_H + SECTION_HEADER_TO_BODY_GAP;
-                this.activeEntries.forEach((entry, idx) => {
-                    y += this.activeCardHeight(entry);
-                    if (idx < this.activeEntries.length - 1) {
-                        y += ACTIVE_CARD_GAP;
-                    }
-                });
-                y += SECTION_GAP;
-            }
-            if (this.idleEntries.length > 0) {
-                y += SECTION_HEADER_H + SECTION_HEADER_TO_BODY_GAP;
-                y += this.idleGridHeight();
-                y += SECTION_GAP;
-            }
+            y += SECTION_HEADER_H + SECTION_HEADER_TO_BODY_GAP;
+            this.entries.forEach((entry, idx) => {
+                y +=
+                    entry.servers.length > 0
+                        ? this.activeCardHeight(entry)
+                        : IDLE_ROW_H;
+                if (idx < this.entries.length - 1) {
+                    y += ACTIVE_CARD_GAP;
+                }
+            });
+            y += SECTION_GAP;
         }
 
         return Math.ceil(y + FOOTER_H);
@@ -636,8 +599,8 @@ export class MapsCanvas extends BaseCanvas {
         y = renderSectionHeader(
             ctx,
             y,
-            '运行中战区',
-            `${this.activeEntries.length} SECTORS · ${this.runningNodeCount} NODES`,
+            '地图轮换池',
+            `${this.entries.length} MAPS IN ORDER · ${this.activeEntries.length} ACTIVE`,
             {
                 x: CONTENT_X,
                 rightX: CONTENT_RIGHT,
@@ -671,7 +634,17 @@ export class MapsCanvas extends BaseCanvas {
             'sans',
         );
 
-        this.activeEntries.forEach((entry, idx) => {
+        this.entries.forEach((entry, idx) => {
+            if (entry.servers.length === 0) {
+                // 空闲地图保持在原轮换顺序位置，渲染为紧凑待命条
+                this.renderInlineIdleRow(ctx, y, entry, mapNameFont);
+                y += IDLE_ROW_H;
+                if (idx < this.entries.length - 1) {
+                    y += ACTIVE_CARD_GAP;
+                }
+                return;
+            }
+
             const cardH = this.activeCardHeight(entry);
             const mapLoadColor = getCountColor(
                 entry.playersTotal,
@@ -807,7 +780,7 @@ export class MapsCanvas extends BaseCanvas {
             }
 
             y += cardH;
-            if (idx < this.activeEntries.length - 1) {
+            if (idx < this.entries.length - 1) {
                 y += ACTIVE_CARD_GAP;
             }
         });
@@ -815,6 +788,82 @@ export class MapsCanvas extends BaseCanvas {
         ctx.textBaseline = 'top';
         ctx.textAlign = 'left';
         return y + SECTION_GAP;
+    }
+
+    private renderInlineIdleRow(
+        ctx: Canvas2DContext,
+        y: number,
+        entry: MapEntry,
+        mapNameFont: string,
+    ): void {
+        const innerLeft = CONTENT_X + CARD_PAD_X;
+        const innerRight = CONTENT_X + CONTENT_W - CARD_PAD_X;
+        const midY = y + IDLE_ROW_H / 2;
+
+        chamferRectPath(
+            ctx,
+            CONTENT_X,
+            y,
+            CONTENT_W,
+            IDLE_ROW_H,
+            CANVAS_CHAMFER.sm,
+        );
+        ctx.fillStyle = CANVAS_COLORS.BG_OVERLAY_WEAK;
+        ctx.fill();
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = CANVAS_COLORS.BORDER_WEAK;
+        ctx.stroke();
+
+        // 弱化序号标签(与活跃卡片 orderPillW 左对齐)
+        ctx.fillStyle = colorWithAlpha(CANVAS_COLORS.WARM_500, 0.25);
+        roundRectPath(
+            ctx,
+            innerLeft,
+            midY - IDLE_ORDER_H / 2,
+            this.orderPillW,
+            IDLE_ORDER_H,
+            4,
+        );
+        ctx.fill();
+        ctx.font = buildCanvasFont(9, CANVAS_FONT.weight.bold, 'mono');
+        ctx.fillStyle = CANVAS_COLORS.TEXT_MUTED;
+        ctx.textAlign = 'center';
+        drawInkCenteredText(
+            ctx,
+            entry.order,
+            innerLeft + this.orderPillW / 2,
+            midY,
+        );
+
+        // 右侧 STANDBY 状态标签
+        ctx.font = buildCanvasFont(8.5, CANVAS_FONT.weight.bold, 'mono');
+        ctx.fillStyle = CANVAS_COLORS.MUTED_DIMMER;
+        ctx.textAlign = 'right';
+        drawInkCenteredText(ctx, 'STANDBY', innerRight, midY);
+        const rightW = ctx.measureText('STANDBY').width;
+
+        // 左侧 map.id + map.name
+        const idX = innerLeft + this.orderPillW + 10;
+        const maxLeftW = Math.max(80, innerRight - rightW - 16 - idX);
+        ctx.textAlign = 'left';
+        ctx.font = buildCanvasFont(11.5, CANVAS_FONT.weight.bold, 'mono');
+        ctx.fillStyle = CANVAS_COLORS.TEXT_MUTED;
+        const renderedId = truncate(ctx, entry.map.id, maxLeftW);
+        drawInkCenteredText(ctx, renderedId, idX, midY);
+        const idW = ctx.measureText(renderedId).width;
+
+        const nameX = idX + idW + 10;
+        const nameMaxW = idX + maxLeftW - nameX;
+        if (nameMaxW >= 28 && entry.map.name) {
+            ctx.font = mapNameFont;
+            ctx.fillStyle = CANVAS_COLORS.MUTED_DIMMER;
+            drawInkCenteredText(
+                ctx,
+                truncate(ctx, entry.map.name, nameMaxW),
+                nameX,
+                midY,
+            );
+        }
     }
 
     private renderServerSubRow(
@@ -919,92 +968,6 @@ export class MapsCanvas extends BaseCanvas {
         });
     }
 
-    private renderIdleSection(ctx: Canvas2DContext, y: number): number {
-        if (this.idleEntries.length === 0) {
-            return y;
-        }
-
-        y = renderSectionHeader(
-            ctx,
-            y,
-            '空闲待命地图',
-            `${this.idleEntries.length} STANDBY · COMPACTED`,
-            {
-                x: CONTENT_X,
-                rightX: CONTENT_RIGHT,
-                height: SECTION_HEADER_H,
-            },
-        );
-        y += SECTION_HEADER_TO_BODY_GAP;
-
-        const gridStartY = y;
-        this.idleEntries.forEach((entry, idx) => {
-            const col = idx % IDLE_COLS;
-            const row = Math.floor(idx / IDLE_COLS);
-            const cx = CONTENT_X + col * (IDLE_CHIP_W + IDLE_GAP);
-            const cy = gridStartY + row * (IDLE_CHIP_H + IDLE_GAP);
-            const midY = cy + IDLE_CHIP_H / 2;
-
-            chamferRectPath(
-                ctx,
-                cx,
-                cy,
-                IDLE_CHIP_W,
-                IDLE_CHIP_H,
-                CANVAS_CHAMFER.sm,
-            );
-            ctx.fillStyle = CANVAS_COLORS.BG_OVERLAY_WEAK;
-            ctx.fill();
-            ctx.lineWidth = 1;
-            ctx.strokeStyle = CANVAS_COLORS.BORDER_WEAK;
-            ctx.stroke();
-
-            // 弱化序号标签
-            const tagX = cx + 8;
-            ctx.fillStyle = colorWithAlpha(CANVAS_COLORS.WARM_500, 0.25);
-            ctx.fillRect(
-                tagX,
-                midY - IDLE_ORDER_H / 2,
-                this.idleOrderW,
-                IDLE_ORDER_H,
-            );
-            ctx.font = buildCanvasFont(9, CANVAS_FONT.weight.bold, 'mono');
-            ctx.fillStyle = CANVAS_COLORS.TEXT_MUTED;
-            ctx.textAlign = 'center';
-            drawInkCenteredText(
-                ctx,
-                entry.order,
-                tagX + this.idleOrderW / 2,
-                midY,
-            );
-
-            // 右侧 IDLE 标记
-            const idleLabelX = cx + IDLE_CHIP_W - 10;
-            ctx.font = buildCanvasFont(8.5, CANVAS_FONT.weight.bold, 'mono');
-            ctx.fillStyle = CANVAS_COLORS.MUTED_DIMMER;
-            ctx.textAlign = 'right';
-            drawInkCenteredText(ctx, 'IDLE', idleLabelX, midY);
-            const idleLabelW = ctx.measureText('IDLE').width;
-
-            // 中间地图 ID(截断)
-            const idX = tagX + this.idleOrderW + 8;
-            const idMaxW = Math.max(24, idleLabelX - idleLabelW - 8 - idX);
-            ctx.font = buildCanvasFont(10.5, CANVAS_FONT.weight.normal, 'mono');
-            ctx.fillStyle = CANVAS_COLORS.TEXT_MUTED;
-            ctx.textAlign = 'left';
-            drawInkCenteredText(
-                ctx,
-                truncate(ctx, entry.map.id, idMaxW),
-                idX,
-                midY,
-            );
-        });
-
-        ctx.textBaseline = 'top';
-        ctx.textAlign = 'left';
-        return gridStartY + this.idleGridHeight() + SECTION_GAP;
-    }
-
     protected measure(): CanvasSize {
         this.prepare();
         return { width: this.renderWidth, height: this.renderHeight };
@@ -1063,7 +1026,6 @@ export class MapsCanvas extends BaseCanvas {
 
         y = this.renderHeatStrip(ctx, y);
         y = this.renderActiveSection(ctx, y);
-        y = this.renderIdleSection(ctx, y);
         return y;
     }
 }

@@ -86,10 +86,18 @@ const STANDBY_SECTION_TITLE = '空闲待命节点';
 const HISTORY_SECTION_TITLE = '近5分钟离线服务器';
 const EMPTY_SERVER_TEXT = '暂无在线服务器';
 
+interface RosterPlate {
+    name: string;
+    isMod: boolean;
+    col: number;
+    span: number;
+}
+
 interface RosterEntry {
     nodeCode: string;
     server: OnlineServerItem;
     players: string[];
+    plateRows: RosterPlate[][];
     modCount: number;
     mapShort: string;
     duration: string;
@@ -188,12 +196,17 @@ export class PlayersCanvas extends BaseCanvas {
             entry.duration && entry.duration !== '-'
                 ? `${entry.mapShort} · ${entry.duration}`
                 : entry.mapShort;
+        const free = Math.max(
+            0,
+            entry.server.max_players - entry.server.current_players,
+        );
         const tags: MiniTagSpec[] = [
             { text: mapLabel, color: CANVAS_COLORS.AMBER_500 },
-            {
-                text: `BOT ${entry.server.bots ?? 0}`,
-                color: CANVAS_COLORS.INFO,
-            },
+            free <= 0
+                ? { text: '满载 FULL', color: CANVAS_COLORS.DANGER }
+                : free <= 3
+                  ? { text: `剩 ${free} 空位`, color: CANVAS_COLORS.AMBER_500 }
+                  : { text: `剩 ${free} 空位`, color: CANVAS_COLORS.SUCCESS },
         ];
         if (entry.modCount > 0) {
             tags.push({
@@ -204,11 +217,65 @@ export class PlayersCanvas extends BaseCanvas {
         return tags;
     }
 
-    private rosterCardHeight(playerCount: number): number {
-        const rows = Math.ceil(playerCount / ROSTER_COLS);
+    /**
+     * 自适应 4 轨跨列排版: 短 ID 保持 1 轨(4列)，长 ID 自动跨 2/3/4 轨避免被过早截断。
+     */
+    private layoutRosterPlates(
+        ctx: Canvas2DContext,
+        players: string[],
+    ): RosterPlate[][] {
+        const cardInnerW = CONTENT_W - CARD_PAD_X * 2;
+        const trackW =
+            (cardInnerW - ROSTER_GAP_X * (ROSTER_COLS - 1)) / ROSTER_COLS;
+        const nameFont = buildCanvasFont(
+            CANVAS_FONT.size.sm,
+            CANVAS_FONT.weight.bold,
+            'mono',
+        );
+        ctx.font = nameFont;
+
+        const rows: RosterPlate[][] = [];
+        let curRow: RosterPlate[] = [];
+        let curCol = 0;
+
+        for (const name of players) {
+            const isMod = this.isModerator(name);
+            const display = isMod ? `★ ${name}` : name;
+            const chromeW = isMod ? 9 + 6 + MOD_BADGE_W + 8 : 9 + 9;
+            const neededW = ctx.measureText(display).width + chromeW;
+
+            let span = 1;
+            while (
+                span < ROSTER_COLS &&
+                span * trackW + (span - 1) * ROSTER_GAP_X < neededW
+            ) {
+                span++;
+            }
+
+            if (curRow.length > 0 && curCol + span > ROSTER_COLS) {
+                rows.push(curRow);
+                curRow = [];
+                curCol = 0;
+            }
+
+            curRow.push({ name, isMod, col: curCol, span });
+            curCol += span;
+            if (curCol >= ROSTER_COLS) {
+                rows.push(curRow);
+                curRow = [];
+                curCol = 0;
+            }
+        }
+        if (curRow.length > 0) {
+            rows.push(curRow);
+        }
+        return rows;
+    }
+
+    private rosterCardHeight(rowCount: number): number {
         const gridH =
-            rows > 0
-                ? rows * ROSTER_TAG_H + (rows - 1) * ROSTER_GAP_Y
+            rowCount > 0
+                ? rowCount * ROSTER_TAG_H + (rowCount - 1) * ROSTER_GAP_Y
                 : 0;
         return (
             CARD_PAD_Y +
@@ -364,6 +431,7 @@ export class PlayersCanvas extends BaseCanvas {
                     nodeCode,
                     server,
                     players,
+                    plateRows: this.layoutRosterPlates(ctx, players),
                     modCount,
                     mapShort,
                     duration,
@@ -399,7 +467,7 @@ export class PlayersCanvas extends BaseCanvas {
         } else {
             if (this.occupiedEntries.length > 0) {
                 this.occupiedEntries.forEach((entry, i) => {
-                    y += this.rosterCardHeight(entry.players.length);
+                    y += this.rosterCardHeight(entry.plateRows.length);
                     if (i < this.occupiedEntries.length - 1) {
                         y += CARD_GAP;
                     }
@@ -717,7 +785,7 @@ export class PlayersCanvas extends BaseCanvas {
             (cardInnerW - ROSTER_GAP_X * (ROSTER_COLS - 1)) / ROSTER_COLS;
 
         this.occupiedEntries.forEach((entry, i) => {
-            const cardH = this.rosterCardHeight(entry.players.length);
+            const cardH = this.rosterCardHeight(entry.plateRows.length);
             const countColor = getCountColor(
                 entry.server.current_players,
                 entry.server.max_players,
@@ -744,16 +812,25 @@ export class PlayersCanvas extends BaseCanvas {
                 countColor,
             );
 
-            // 4 列等宽铭牌花名册网格
+            // 4 轨自适应跨列铭牌网格(短 ID 4 列齐排，长 ID 自动跨列完整显示)
             const gridX0 = CONTENT_X + CARD_PAD_X;
             const gridY0 = y + CARD_PAD_Y + CARD_HEADER_H + HEADER_TO_GRID_GAP;
 
-            entry.players.forEach((playerName, pIdx) => {
-                const col = pIdx % ROSTER_COLS;
-                const row = Math.floor(pIdx / ROSTER_COLS);
-                const px = gridX0 + col * (plateW + ROSTER_GAP_X);
-                const py = gridY0 + row * (ROSTER_TAG_H + ROSTER_GAP_Y);
-                this.renderPlayerPlate(ctx, px, py, plateW, ROSTER_TAG_H, playerName);
+            entry.plateRows.forEach((rowPlates, rowIdx) => {
+                const py = gridY0 + rowIdx * (ROSTER_TAG_H + ROSTER_GAP_Y);
+                for (const plate of rowPlates) {
+                    const px = gridX0 + plate.col * (plateW + ROSTER_GAP_X);
+                    const pw =
+                        plate.span * plateW + (plate.span - 1) * ROSTER_GAP_X;
+                    this.renderPlayerPlate(
+                        ctx,
+                        px,
+                        py,
+                        pw,
+                        ROSTER_TAG_H,
+                        plate.name,
+                    );
+                }
             });
 
             y += cardH;

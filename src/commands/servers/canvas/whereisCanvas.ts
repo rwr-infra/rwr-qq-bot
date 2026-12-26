@@ -253,7 +253,35 @@ export class WhereisCanvas extends BaseCanvas {
 
             if (textW > maxTextW) {
                 ctx.font = CHIP_MATCH_FONT;
-                const clipped = truncate(ctx, rawName, maxTextW);
+                const queryTrim = this.query.trim();
+                const matchIdx = queryTrim
+                    ? rawName.toLowerCase().indexOf(queryTrim.toLowerCase())
+                    : -1;
+                let clipped: string;
+                if (matchIdx > 0) {
+                    // 超长玩家 ID 命中点靠后时，围绕关键词开窗截断，避免高亮词被右侧省略号切掉
+                    let start = Math.max(0, matchIdx - 6);
+                    let end = Math.min(rawName.length, matchIdx + queryTrim.length + 10);
+                    let candidate = `${start > 0 ? '…' : ''}${rawName.slice(start, end)}${end < rawName.length ? '…' : ''}`;
+                    while (
+                        candidate.length > queryTrim.length + 2 &&
+                        ctx.measureText(candidate).width > maxTextW
+                    ) {
+                        if (end < rawName.length && end - (matchIdx + queryTrim.length) > matchIdx - start) {
+                            end--;
+                        } else if (start < matchIdx) {
+                            start++;
+                        } else if (end > matchIdx + queryTrim.length) {
+                            end--;
+                        } else {
+                            break;
+                        }
+                        candidate = `${start > 0 ? '…' : ''}${rawName.slice(start, end)}${end < rawName.length ? '…' : ''}`;
+                    }
+                    clipped = candidate;
+                } else {
+                    clipped = truncate(ctx, rawName, maxTextW);
+                }
                 segments = measureSegments(clipped);
                 textW = segments.reduce((sum, s) => sum + s.w, 0);
             }
@@ -792,11 +820,23 @@ export class WhereisCanvas extends BaseCanvas {
 
             const shortMap = server.map_id ? getMapShortName(server.map_id) : '';
             const mapDisplay = shortMap || server.map_name || '-';
+            const joinText =
+                free <= 0
+                    ? '已满载 · 需排队'
+                    : free <= 3
+                      ? `紧张 · 仅剩 ${free} 空位`
+                      : `可直进 · 剩 ${free} 空位`;
+            const joinColor =
+                free <= 0
+                    ? CANVAS_COLORS.DANGER
+                    : free <= 3
+                      ? CANVAS_COLORS.AMBER_400
+                      : CANVAS_COLORS.SUCCESS;
             const leftMetaSegments: TextSegment[] = [
                 {
                     text: mapDisplay,
                     color: CANVAS_COLORS.AMBER_400,
-                    font: metaMonoFont,
+                    font: buildCanvasFont(11, CANVAS_FONT.weight.bold, 'mono'),
                 },
                 {
                     text: '  ·  ',
@@ -804,9 +844,9 @@ export class WhereisCanvas extends BaseCanvas {
                     font: metaSansFont,
                 },
                 {
-                    text: `BOT ${server.bots ?? 0}`,
-                    color: CANVAS_COLORS.INFO,
-                    font: metaMonoFont,
+                    text: joinText,
+                    color: joinColor,
+                    font: metaSansFont,
                 },
                 {
                     text: '  ·  ',
