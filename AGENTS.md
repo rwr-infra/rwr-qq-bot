@@ -51,7 +51,7 @@ out/                # Canvas image output directory (served as static /out/)
 
 ### Coverage
 
-- `pnpm run coverage` - Generate test coverage report (Istanbul provider, outputs text/json/cobertura/html/lcov + `sonar-report.xml`)
+- `pnpm run coverage` - Generate test coverage report (Istanbul provider, outputs text/json/cobertura/html/lcov)
 
 ## Code Style
 
@@ -190,7 +190,7 @@ Each command lives in `src/commands/<name>/` with a standard layout: `register.t
 - GitHub Actions: `.github/workflows/ci.yml`
     - Uses pnpm 10, Node 24.15.0
     - Runs `pnpm run coverage`
-    - Uploads to Codecov and SonarCloud
+    - Uploads to Codecov
 - Docker: multi-stage build, Node 24.15.0-alpine, pnpm 10.33.0
     - Healthcheck: `GET /health`
 
