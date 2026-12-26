@@ -1,6 +1,10 @@
 import { createCanvas, Canvas2DContext } from '../../../services/canvasBackend';
 import { IUserMatchedServerItem, OnlineServerItem } from '../types/types';
-import { getCountColor, getMapShortName } from '../utils/utils';
+import {
+    formatMapDuration,
+    getCountColor,
+    getMapShortName,
+} from '../utils/utils';
 import { BaseCanvas, CanvasSize } from '../../../services/baseCanvas';
 import { buildCanvasFont, CANVAS_FONT } from '../../../services/canvasFonts';
 import {
@@ -146,6 +150,7 @@ export class WhereisCanvas extends BaseCanvas {
     query: string;
     count: number;
     fileName: string;
+    mapStartedAtMap: Map<string, number | null>;
 
     // render params data
     renderWidth = 0;
@@ -161,12 +166,14 @@ export class WhereisCanvas extends BaseCanvas {
         query: string,
         count: number,
         fileName: string,
+        mapStartedAtMap: Map<string, number | null> = new Map(),
     ) {
         super();
         this.matchList = matchList;
         this.query = query;
         this.count = count;
         this.fileName = fileName;
+        this.mapStartedAtMap = mapStartedAtMap;
     }
 
     private freeSlots(server: OnlineServerItem): number {
@@ -698,8 +705,13 @@ export class WhereisCanvas extends BaseCanvas {
                 : '';
             const mapHdrLabel = shortMapHdr || server.map_name || '-';
             const mapRightX = barX - 14;
+            const mapKey = `${server.address}:${server.port}`;
+            const mapDuration = formatMapDuration(
+                this.mapStartedAtMap.get(mapKey) ?? null,
+            );
             const mapW = renderMapPlate(ctx, mapRightX, row1MidY, mapHdrLabel, {
-                maxW: 220,
+                duration: mapDuration,
+                maxW: 240,
                 height: 26,
                 fontPt: 12,
                 align: 'right',
