@@ -92,11 +92,15 @@ export const printUserInServerListPng = async (
         fs.mkdirSync(OUTPUT_FOLDER);
     }
 
+    const mapStartedAtMap = buildMapStartedAtMap(
+        matchList.map((m) => m.server),
+    );
     const outputPath = await new WhereisCanvas(
         matchList,
         query,
         count,
         fileName,
+        mapStartedAtMap,
     ).render();
 
     return outputPath;
@@ -106,7 +110,7 @@ function buildMapStartedAtMap(serverList: OnlineServerItem[]): Map<string, numbe
     return new Map(
         serverList.map((s) => [
             `${s.address}:${s.port}`,
-            serverHistoryCache.getMapStartedAt(s.address, s.port),
+            serverHistoryCache.getMapStartedAt(s.address, s.port, s.map_id),
         ]),
     );
 }

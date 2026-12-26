@@ -10,6 +10,7 @@ import {
 } from './canvasTheme';
 import {
     chamferRectPath,
+    colorWithAlpha,
     drawSegments,
     measureSegmentsWidth,
     roundRectPath,
@@ -419,4 +420,508 @@ export function renderEmptyCard(
     ctx.fillText(text, x + w / 2, y + h / 2);
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
+}
+
+// ============================================================================
+// Iteration 02 共享战术 HUD 原语 (#w / #m / #p 复用)
+// ============================================================================
+
+export interface TacticalHeaderBadge {
+    title: string;
+    valueSegments: TextSegment[];
+    accentColor: string;
+}
+
+export interface TacticalHeaderOptions {
+    x: number;
+    y: number;
+    w: number;
+    eyebrow: string;
+    titleSegments: TextSegment[];
+    subtitleSegments?: TextSegment[];
+    badge?: TacticalHeaderBadge;
+    height?: number;
+    sectionGap?: number;
+}
+
+/**
+ * 按真实墨迹包围盒垂直居中绘制文本；mock measureText 缺字段时回退到 middle。
+ */
+export function drawInkCenteredText(
+    ctx: Canvas2DContext,
+    text: string,
+    x: number,
+    midY: number,
+): void {
+    const prevBaseline = ctx.textBaseline;
+    // 必须先切到 alphabetic 再 measureText，否则前序 top/middle 会让 actualBoundingBoxAscent 变成负值导致首段飞偏
+    ctx.textBaseline = 'alphabetic';
+    const m = ctx.measureText(text.trim() || text);
+    if (
+        typeof m.actualBoundingBoxAscent === 'number' &&
+        typeof m.actualBoundingBoxDescent === 'number'
+    ) {
+        const bl =
+            midY +
+            (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2;
+        ctx.fillText(text, x, bl);
+    } else {
+        ctx.textBaseline = 'middle';
+        ctx.fillText(text, x, midY);
+    }
+    ctx.textBaseline = prevBaseline;
+}
+
+/**
+ * 方案 07 统一眉标页头: 琥珀金短横 + 眉标 + 主标题 + 副标题 + 右侧切角徽章 + 底部高亮分隔线。
+ */
+export function renderTacticalHeader(
+    ctx: Canvas2DContext,
+    options: TacticalHeaderOptions,
+): number {
+    const {
+        x,
+        y,
+        w,
+        eyebrow,
+        titleSegments,
+        subtitleSegments,
+        badge,
+        height = 88,
+        sectionGap = CANVAS_SPACE[4],
+    } = options;
+
+    const prevFont = ctx.font;
+    ctx.save();
+    ctx.textAlign = 'left';
+
+    // 先度量右侧徽章宽度, 为主标题预留水平空间避免绘制到徽章下方
+    const badgeTitleFont = buildCanvasFont(8.5, CANVAS_FONT.weight.bold, 'mono');
+    let badgeW = 0;
+    if (badge) {
+        ctx.font = badgeTitleFont;
+        const badgeTitleW = ctx.measureText(badge.title).width;
+        const badgeValW = measureSegmentsWidth(ctx, badge.valueSegments);
+        badgeW = Math.max(124, Math.ceil(Math.max(badgeTitleW, badgeValW)) + 28);
+    }
+    const titleMaxW = badge ? Math.max(40, w - badgeW - 16) : w;
+
+    // 眉标琥珀金短横 + 等宽大写标签
+    ctx.fillStyle = CANVAS_COLORS.AMBER_500;
+    ctx.fillRect(x, y + 6, 14, 2);
+    ctx.font = buildCanvasFont(9, CANVAS_FONT.weight.bold, 'mono');
+    ctx.textBaseline = 'middle';
+    ctx.fillText(eyebrow, x + 22, y + 7);
+
+    // 主标题(受 titleMaxW 水平预算约束, 超宽则截断并停止后续分段)
+    ctx.textBaseline = 'top';
+    let titleX = x;
+    let remainingTitleW = titleMaxW;
+    for (const seg of titleSegments) {
+        if (remainingTitleW <= 0) break;
+        ctx.font = seg.font;
+        const segW = ctx.measureText(seg.text).width;
+        if (segW <= remainingTitleW) {
+            ctx.fillStyle = seg.color;
+            ctx.fillText(seg.text, titleX, y + 20);
+            titleX += segW;
+            remainingTitleW -= segW;
+        } else {
+            if (remainingTitleW >= ctx.measureText('…').width) {
+                const clipped = truncate(ctx, seg.text, remainingTitleW);
+                ctx.save();
+                ctx.beginPath();
+                ctx.rect(titleX, y, remainingTitleW, height);
+                ctx.clip();
+                ctx.fillStyle = seg.color;
+                ctx.fillText(clipped, titleX, y + 20);
+                ctx.restore();
+            }
+            break;
+        }
+    }
+
+    // 副标题(可选)
+    if (subtitleSegments && subtitleSegments.length > 0) {
+        let sx = x;
+        for (const seg of subtitleSegments) {
+            ctx.font = seg.font;
+            ctx.fillStyle = seg.color;
+            drawInkCenteredText(ctx, seg.text, sx, y + 69);
+            sx += ctx.measureText(seg.text).width;
+        }
+    }
+
+    // 右侧切角状态徽章(可选)
+    if (badge) {
+        const badgeH = 44;
+        const badgeX = x + w - badgeW;
+        const badgeY = y + 16;
+
+        chamferRectPath(ctx, badgeX, badgeY, badgeW, badgeH, CANVAS_CHAMFER.sm);
+        ctx.fillStyle = colorWithAlpha(badge.accentColor, 0.12);
+        ctx.fill();
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = colorWithAlpha(badge.accentColor, 0.5);
+        ctx.stroke();
+
+        ctx.fillStyle = badge.accentColor;
+        ctx.fillRect(badgeX + 10, badgeY + 9, 2, badgeH - 18);
+
+        ctx.font = badgeTitleFont;
+        ctx.fillStyle = CANVAS_COLORS.TEXT_MUTED;
+        ctx.textAlign = 'left';
+        drawInkCenteredText(ctx, badge.title, badgeX + 18, badgeY + 13);
+
+        let valCursorX = badgeX + 18;
+        for (const seg of badge.valueSegments) {
+            ctx.font = seg.font;
+            ctx.fillStyle = seg.color;
+            drawInkCenteredText(ctx, seg.text, valCursorX, badgeY + 29);
+            valCursorX += ctx.measureText(seg.text).width;
+        }
+    }
+
+    // 底部分隔线 + 左侧 112px 琥珀金强调段
+    const dividerY = y + height;
+    ctx.fillStyle = CANVAS_COLORS.BORDER_WEAK;
+    ctx.fillRect(x, dividerY, w, 1);
+    ctx.fillStyle = CANVAS_COLORS.AMBER_500;
+    ctx.fillRect(x, dividerY - 1, 112, 2);
+
+    ctx.restore();
+    ctx.font = prevFont;
+    return y + height + sectionGap;
+}
+
+export interface TelemetryStripCell {
+    label: string;
+    value: string;
+    valueColor?: string;
+}
+
+export const TELEMETRY_STRIP_H = 38;
+
+/**
+ * 4 格扁平单行微遥测摘要条(不膨胀垂直高度)。
+ */
+export function renderTelemetryStrip(
+    ctx: Canvas2DContext,
+    x: number,
+    y: number,
+    w: number,
+    cells: TelemetryStripCell[],
+): number {
+    if (cells.length === 0) return y;
+    const gap = CANVAS_SPACE[2];
+    const cellW = (w - gap * (cells.length - 1)) / cells.length;
+
+    ctx.save();
+    cells.forEach((cell, idx) => {
+        const cx = x + idx * (cellW + gap);
+        chamferRectPath(
+            ctx,
+            cx,
+            y,
+            cellW,
+            TELEMETRY_STRIP_H,
+            CANVAS_CHAMFER.sm,
+        );
+        ctx.fillStyle = colorWithAlpha(CANVAS_COLORS.BG_OVERLAY, 0.85);
+        ctx.fill();
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = CANVAS_COLORS.BORDER_WEAK;
+        ctx.stroke();
+
+        const midY = y + TELEMETRY_STRIP_H / 2;
+        const innerW = Math.max(0, cellW - 24);
+        const maxLabelW = Math.max(0, innerW * 0.55);
+
+        ctx.textAlign = 'left';
+        ctx.font = buildCanvasFont(9.5, CANVAS_FONT.weight.normal, 'mono');
+        ctx.fillStyle = CANVAS_COLORS.TEXT_MUTED;
+        const labelText = maxLabelW > 0 ? truncate(ctx, cell.label, maxLabelW) : '';
+        const labelW = labelText ? ctx.measureText(labelText).width : 0;
+        const renderedLabelW = labelText && labelW <= innerW ? labelW : 0;
+        if (renderedLabelW > 0) {
+            drawInkCenteredText(ctx, labelText, cx + 12, midY);
+        }
+
+        const maxValW = Math.max(0, innerW - renderedLabelW - 10);
+        if (maxValW > 0) {
+            ctx.textAlign = 'right';
+            ctx.font = buildCanvasFont(11.5, CANVAS_FONT.weight.bold, 'mono');
+            ctx.fillStyle = cell.valueColor ?? CANVAS_COLORS.TEXT;
+            const valText = truncate(ctx, cell.value, maxValW);
+            if (ctx.measureText(valText).width <= maxValW) {
+                drawInkCenteredText(ctx, valText, cx + cellW - 12, midY);
+            }
+        }
+    });
+    ctx.restore();
+
+    return y + TELEMETRY_STRIP_H;
+}
+
+export interface SegmentedLoadBarOptions {
+    segments?: number;
+    segW?: number;
+    segH?: number;
+    gap?: number;
+    skew?: number;
+}
+
+/** 10 格倾斜平行四边形战术占用条; 返回总宽度 */
+export function getSegmentedLoadBarWidth(
+    options: SegmentedLoadBarOptions = {},
+): number {
+    const segments = options.segments ?? 10;
+    const segW = options.segW ?? 7;
+    const gap = options.gap ?? 2;
+    const skew = options.skew ?? 2.2;
+    return segments * segW + (segments - 1) * gap + skew;
+}
+
+export function drawSegmentedLoadBar(
+    ctx: Canvas2DContext,
+    x: number,
+    y: number,
+    ratio: number,
+    color: string,
+    options: SegmentedLoadBarOptions = {},
+): void {
+    const segments = options.segments ?? 10;
+    const segW = options.segW ?? 7;
+    const segH = options.segH ?? 9;
+    const gap = options.gap ?? 2;
+    const skew = options.skew ?? 2.2;
+    const clamped = Math.max(0, Math.min(1, ratio));
+    const lit =
+        clamped <= 0 ? 0 : Math.min(segments, Math.ceil(clamped * segments));
+
+    ctx.save();
+    for (let i = 0; i < segments; i++) {
+        const sx = x + i * (segW + gap);
+        ctx.beginPath();
+        ctx.moveTo(sx + skew, y);
+        ctx.lineTo(sx + skew + segW, y);
+        ctx.lineTo(sx + segW, y + segH);
+        ctx.lineTo(sx, y + segH);
+        ctx.closePath();
+        ctx.fillStyle =
+            i < lit ? color : colorWithAlpha(CANVAS_COLORS.TEXT_MUTED, 0.18);
+        ctx.fill();
+    }
+    ctx.restore();
+}
+
+/** 紧凑战术微标签(如 INVASION / 剩 16 空位 / FULL / ★ 2 MOD); 返回实际绘制宽 */
+export function measureMiniTagWidth(
+    ctx: Canvas2DContext,
+    text: string,
+    fontPt = 8.5,
+): number {
+    const prevFont = ctx.font;
+    ctx.font = buildCanvasFont(fontPt, CANVAS_FONT.weight.bold, 'mono');
+    const width = Math.ceil(ctx.measureText(text).width) + 12;
+    ctx.font = prevFont;
+    return width;
+}
+
+export function renderMiniTag(
+    ctx: Canvas2DContext,
+    x: number,
+    y: number,
+    text: string,
+    accentColor: string,
+    options: { height?: number; fontPt?: number; align?: 'left' | 'right' } = {},
+): number {
+    const h = options.height ?? 18;
+    const fontPt = options.fontPt ?? 8.5;
+    const w = measureMiniTagWidth(ctx, text, fontPt);
+    const drawX = options.align === 'right' ? x - w : x;
+
+    const prevFont = ctx.font;
+    ctx.save();
+    ctx.fillStyle = colorWithAlpha(accentColor, 0.14);
+    ctx.fillRect(drawX, y, w, h);
+    ctx.strokeStyle = colorWithAlpha(accentColor, 0.5);
+    ctx.lineWidth = 1;
+    ctx.strokeRect(drawX + 0.5, y + 0.5, w - 1, h - 1);
+
+    ctx.font = buildCanvasFont(fontPt, CANVAS_FONT.weight.bold, 'mono');
+    ctx.fillStyle = accentColor;
+    ctx.textAlign = 'center';
+    drawInkCenteredText(ctx, text, drawX + w / 2, y + h / 2);
+    ctx.restore();
+    ctx.font = prevFont;
+
+    return w;
+}
+
+/** 绯红左色标切角离线警示条(与 #o / #s 保持一致) */
+export function renderOfflineAlertBar(
+    ctx: Canvas2DContext,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    name: string,
+    middleText: string,
+    agoText: string,
+): void {
+    ctx.save();
+    chamferRectPath(ctx, x, y, w, h, CANVAS_CHAMFER.sm);
+    ctx.fillStyle = colorWithAlpha(CANVAS_COLORS.DANGER, 0.09);
+    ctx.fill();
+    ctx.strokeStyle = colorWithAlpha(CANVAS_COLORS.DANGER, 0.28);
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // 左侧 3px 绯红强调竖条(裁剪至切角路径)
+    chamferRectPath(ctx, x, y, w, h, CANVAS_CHAMFER.sm);
+    ctx.clip();
+    ctx.fillStyle = CANVAS_COLORS.DANGER;
+    ctx.fillRect(x, y, 3, h);
+
+    const padL = 14;
+    const padR = 14;
+    const colGap = 12;
+    const midY = y + h / 2;
+
+    // 右列: agoText (上限 w * 0.25)
+    const agoFont = buildCanvasFont(10.5, CANVAS_FONT.weight.bold, 'mono');
+    ctx.font = agoFont;
+    const maxAgoW = Math.max(0, w * 0.25);
+    const agoDrawn = maxAgoW > 0 ? truncate(ctx, agoText, maxAgoW) : '';
+    const agoW = agoDrawn ? ctx.measureText(agoDrawn).width : 0;
+    const rightStart = x + w - padR - agoW;
+
+    // 左列: name (上限 w * 0.42)
+    const nameFont = buildCanvasFont(
+        CANVAS_FONT.size.sm,
+        CANVAS_FONT.weight.bold,
+        'sans',
+    );
+    ctx.font = nameFont;
+    const maxNameW = Math.max(0, w * 0.42);
+    const nameDrawn = maxNameW > 0 ? truncate(ctx, name, maxNameW) : '';
+    const nameW = nameDrawn ? ctx.measureText(nameDrawn).width : 0;
+    const leftEnd = x + padL + nameW;
+
+    ctx.textAlign = 'left';
+    ctx.font = nameFont;
+    ctx.fillStyle = CANVAS_COLORS.TEXT;
+    if (nameDrawn) {
+        drawInkCenteredText(ctx, nameDrawn, x + padL, midY);
+    }
+
+    ctx.textAlign = 'right';
+    ctx.font = agoFont;
+    ctx.fillStyle = CANVAS_COLORS.DANGER;
+    if (agoDrawn) {
+        drawInkCenteredText(ctx, agoDrawn, x + w - padR, midY);
+    }
+
+    // 中列: 严格限定在 [leftEnd + colGap, rightStart - colGap] 之间, 绝不与左右列重叠
+    const midLeft = leftEnd + colGap;
+    const midRight = rightStart - colGap;
+    const maxMidW = midRight - midLeft;
+    if (middleText && maxMidW > 0) {
+        const midFont = buildCanvasFont(10.5, CANVAS_FONT.weight.normal, 'mono');
+        ctx.font = midFont;
+        const midDrawn = truncate(ctx, middleText, maxMidW);
+        if (ctx.measureText(midDrawn).width <= maxMidW) {
+            ctx.textAlign = 'center';
+            ctx.fillStyle = CANVAS_COLORS.TEXT_MUTED;
+            drawInkCenteredText(ctx, midDrawn, (midLeft + midRight) / 2, midY);
+        }
+    }
+    ctx.restore();
+}
+
+export interface MapPlateOptions {
+    duration?: string;
+    maxW?: number;
+    height?: number;
+    fontPt?: number;
+    align?: 'left' | 'right';
+}
+
+/**
+ * 一等公民地图铭牌(与服务器名、负载同级视觉权重): 琥珀金左竖条 + 微底 + 等宽粗体地图名。
+ */
+export function renderMapPlate(
+    ctx: Canvas2DContext,
+    anchorX: number,
+    midY: number,
+    mapName: string,
+    options: MapPlateOptions = {},
+): number {
+    const h = options.height ?? 26;
+    const fontPt = options.fontPt ?? 12;
+    const maxW = options.maxW ?? 220;
+    const rawDur =
+        options.duration && options.duration !== '-' ? options.duration : '';
+
+    const mapFont = buildCanvasFont(fontPt, CANVAS_FONT.weight.bold, 'mono');
+    const durFont = buildCanvasFont(9.5, CANVAS_FONT.weight.normal, 'mono');
+    const padL = 11;
+    const padR = 10;
+    const innerW = Math.max(0, maxW - padL - padR);
+    const minMapW = 40;
+
+    ctx.save();
+    let durText = '';
+    let durW = 0;
+    if (rawDur) {
+        ctx.font = durFont;
+        const candidateText = ` · ${rawDur}`;
+        const candidateW = ctx.measureText(candidateText).width;
+        if (candidateW + minMapW <= innerW) {
+            durText = candidateText;
+            durW = candidateW;
+        }
+    }
+
+    const mapMaxW = Math.max(0, innerW - durW);
+    ctx.font = mapFont;
+    const mapText = mapMaxW > 0 ? truncate(ctx, mapName || '-', mapMaxW) : '';
+    const mapW = mapText ? ctx.measureText(mapText).width : 0;
+    const totalW = Math.max(0, Math.min(maxW, Math.ceil(padL + mapW + durW + padR)));
+    if (totalW <= 0) {
+        ctx.restore();
+        return 0;
+    }
+
+    const drawX = options.align === 'right' ? anchorX - totalW : anchorX;
+    const drawY = midY - h / 2;
+
+    chamferRectPath(ctx, drawX, drawY, totalW, h, 4);
+    ctx.fillStyle = colorWithAlpha(CANVAS_COLORS.AMBER_500, 0.14);
+    ctx.fill();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = colorWithAlpha(CANVAS_COLORS.AMBER_500, 0.45);
+    ctx.stroke();
+
+    // 左侧 3px 琥珀金强调竖条(裁剪至切角, 同时保证极窄 maxW 下文本零溢出)
+    chamferRectPath(ctx, drawX, drawY, totalW, h, 4);
+    ctx.clip();
+    ctx.fillStyle = CANVAS_COLORS.AMBER_500;
+    ctx.fillRect(drawX, drawY, 3, h);
+
+    if (mapText) {
+        ctx.textAlign = 'left';
+        ctx.font = mapFont;
+        ctx.fillStyle = CANVAS_COLORS.AMBER_400;
+        drawInkCenteredText(ctx, mapText, drawX + padL, midY);
+    }
+
+    if (durText) {
+        ctx.font = durFont;
+        ctx.fillStyle = CANVAS_COLORS.TEXT_MUTED;
+        drawInkCenteredText(ctx, durText, drawX + padL + mapW, midY);
+    }
+    ctx.restore();
+    return totalW;
 }

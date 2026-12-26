@@ -566,11 +566,12 @@ export function truncate(
     if (ctx.measureText(text).width <= maxWidth) {
         return text;
     }
-    let str = text;
-    while (str.length > 1 && ctx.measureText(str + '…').width > maxWidth) {
-        str = str.slice(0, -1);
+    // 按 Unicode code point 截断，避免拆开 emoji 代理对产生孤立 surrogate
+    const cps = Array.from(text);
+    while (cps.length > 1 && ctx.measureText(cps.join('') + '…').width > maxWidth) {
+        cps.pop();
     }
-    return str + '…';
+    return cps.join('') + '…';
 }
 
 /**
