@@ -9,6 +9,7 @@ import {
 } from '../types/types';
 import { ANALYSIS_SERVER_DATA_FILE } from '../types/constants';
 import { readAnalyticsJson, writeAnalyticsJson } from '../utils/analyticsStore';
+import { isServerAnalyticsRecordStale } from '../utils/analytics';
 
 export class AnalysticsServerTask {
     static readonly timesInterval = '0 */2 * * * *';
@@ -29,12 +30,13 @@ export class AnalysticsServerTask {
             dayDate: string;
             count: number;
         }>,
+        now = Date.now(),
     ) {
         const existingConfig: IServerAnalyticsFile =
             readAnalyticsJson<IServerAnalyticsFile>(
                 ANALYSIS_SERVER_DATA_FILE,
             ) ?? {
-                lastUpdateTime: Date.now(),
+                lastUpdateTime: now,
                 records: [],
             };
 
@@ -49,11 +51,13 @@ export class AnalysticsServerTask {
                     serverName: serverData.serverName,
                     data: [],
                     daysData: [],
+                    lastSeenAt: now,
                 };
                 existingConfig.records.push(record);
             } else {
-                // 如果服务器已存在，更新为最新的服务器名称
+                // 如果服务器已存在，更新为最新的服务器名称与最近活跃时间戳
                 record.serverName = serverData.serverName;
+                record.lastSeenAt = now;
                 // 兼容旧文件: 补齐 daysData 字段
                 if (!record.daysData) {
                     record.daysData = [];
@@ -101,7 +105,11 @@ export class AnalysticsServerTask {
             }
         }
 
-        existingConfig.lastUpdateTime = Date.now();
+        // 清理超过 7 天不活跃的脏服务器记录，避免 analysis_server.json 无限膨胀
+        existingConfig.records = existingConfig.records.filter(
+            (r) => !isServerAnalyticsRecordStale(r, now),
+        );
+        existingConfig.lastUpdateTime = now;
 
         writeAnalyticsJson(ANALYSIS_SERVER_DATA_FILE, existingConfig);
     }

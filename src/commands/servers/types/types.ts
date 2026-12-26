@@ -64,6 +64,7 @@ export interface IServerAnalyticsRecord {
     serverName: string;
     data: IServerAnalyticsHourlyData[];
     daysData?: IServerAnalyticsHourlyData[]; // 该服务器近7日逐日峰值序列(date="M/D")，旧文件缺失时按 [] 处理
+    lastSeenAt?: number; // 最近一次采集到该服务器的 epoch ms 时间戳，用于清理超过 7 天不活跃的脏数据
 }
 
 /**

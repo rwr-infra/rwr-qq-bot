@@ -8,6 +8,77 @@ import { ANALYSIS_SERVER_DATA_FILE } from '../types/constants';
 import { readDaysSeries, readTrendSummary } from './overview';
 import { readAnalyticsJson } from './analyticsStore';
 
+const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+export const SERVER_INACTIVE_TTL_MS = 7 * ONE_DAY_MS;
+
+const DAY_LABEL_REGEX = /^(\d{1,2})\/(\d{1,2})$/;
+
+/**
+ * 将近 7 日标签("M/D")解析为该日结束时刻(23:59:59.999 本地时间)。
+ * 处理跨年回卷(如 1 月初解析 12 月下旬日期)。
+ */
+const parseDayLabelEndMs = (label: string, nowMs: number): number | null => {
+    const match = DAY_LABEL_REGEX.exec(label.trim());
+    if (!match) {
+        return null;
+    }
+    const month = Number(match[1]);
+    const day = Number(match[2]);
+    if (month < 1 || month > 12 || day < 1 || day > 31) {
+        return null;
+    }
+
+    const nowDate = new Date(nowMs);
+    const candidate = new Date(
+        nowDate.getFullYear(),
+        month - 1,
+        day,
+        23,
+        59,
+        59,
+        999,
+    );
+    if (
+        candidate.getMonth() !== month - 1 ||
+        candidate.getDate() !== day
+    ) {
+        return null;
+    }
+    if (candidate.getTime() > nowMs + ONE_DAY_MS) {
+        candidate.setFullYear(candidate.getFullYear() - 1);
+    }
+    return candidate.getTime();
+};
+
+/**
+ * 判断服务器统计记录是否已超过 7 天不活跃(脏数据)。
+ * 优先使用精确 lastSeenAt；旧记录无该字段时回退到 daysData 末日日期；二者皆缺时不误删。
+ */
+export const isServerAnalyticsRecordStale = (
+    record: IServerAnalyticsRecord,
+    now = Date.now(),
+): boolean => {
+    if (
+        typeof record.lastSeenAt === 'number' &&
+        Number.isFinite(record.lastSeenAt)
+    ) {
+        return now - record.lastSeenAt > SERVER_INACTIVE_TTL_MS;
+    }
+
+    const daysData = record.daysData;
+    if (Array.isArray(daysData) && daysData.length > 0) {
+        const lastDayEndMs = parseDayLabelEndMs(
+            daysData[daysData.length - 1].date,
+            now,
+        );
+        if (lastDayEndMs !== null) {
+            return now - lastDayEndMs > SERVER_INACTIVE_TTL_MS;
+        }
+    }
+
+    return false;
+};
+
 /**
  * 读取各服务器 24h 统计文件(analysis_server.json)
  * 文件缺失 / 解析失败 / 结构异常时返回空配置
@@ -58,13 +129,20 @@ const toSummary = (
 };
 
 /**
- * 读取并聚合各服务器 24h 时序摘要, 过滤空数据, 按 peak 降序
+ * 读取并聚合各服务器 24h 时序摘要, 过滤空数据及超过 7 天不活跃的脏记录, 按 peak 降序
  */
-export const readServerAnalyticsSummaries = (): IServerAnalyticsSummary[] => {
+export const readServerAnalyticsSummaries = (
+    now = Date.now(),
+): IServerAnalyticsSummary[] => {
     const { records } = readServerAnalyticsFile();
 
     return records
-        .filter((r) => Array.isArray(r.data) && r.data.length > 0)
+        .filter(
+            (r) =>
+                Array.isArray(r.data) &&
+                r.data.length > 0 &&
+                !isServerAnalyticsRecordStale(r, now),
+        )
         .map(toSummary)
         .sort((a, b) => b.peak - a.peak);
 };
@@ -99,9 +177,9 @@ const countActiveServers = (
 /**
  * 组装统计总览画布视图数据
  */
-export const buildAnalyticsView = (): IAnalyticsViewData => {
+export const buildAnalyticsView = (now = Date.now()): IAnalyticsViewData => {
     const { lastUpdateTime } = readServerAnalyticsFile();
-    const servers = readServerAnalyticsSummaries();
+    const servers = readServerAnalyticsSummaries(now);
 
     return {
         trend: readTrendSummary(),
