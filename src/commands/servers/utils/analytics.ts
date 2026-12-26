@@ -32,10 +32,19 @@ const parseDayLabelEndMs = (label: string, nowMs: number): number | null => {
     const nowYear = nowDate.getFullYear();
     const nowMonth = nowDate.getMonth() + 1;
     const nowDay = nowDate.getDate();
-    const targetYear =
+    let targetYear =
         month > nowMonth || (month === nowMonth && day > nowDay)
             ? nowYear - 1
             : nowYear;
+    if (month === 2 && day === 29) {
+        // 回退至最近的有效闰年(如 2025-03-01 解析 '2/29' -> 2024-02-29)
+        while (
+            new Date(targetYear, 1, 29).getMonth() !== 1 &&
+            nowYear - targetYear <= 8
+        ) {
+            targetYear--;
+        }
+    }
     const candidate = new Date(
         targetYear,
         month - 1,

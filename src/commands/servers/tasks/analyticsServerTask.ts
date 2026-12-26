@@ -40,6 +40,11 @@ export class AnalysticsServerTask {
                 records: [],
             };
 
+        // 先清理超过 7 天不活跃的脏记录，确保停机超 7 天后回归的服务器重置历史数据而非沿用旧峰值
+        existingConfig.records = existingConfig.records.filter(
+            (r) => !isServerAnalyticsRecordStale(r, now),
+        );
+
         for (const serverData of serverDataList) {
             let record = existingConfig.records.find(
                 (r) => r.serverKey === serverData.serverKey,
@@ -105,10 +110,6 @@ export class AnalysticsServerTask {
             }
         }
 
-        // 清理超过 7 天不活跃的脏服务器记录，避免 analysis_server.json 无限膨胀
-        existingConfig.records = existingConfig.records.filter(
-            (r) => !isServerAnalyticsRecordStale(r, now),
-        );
         existingConfig.lastUpdateTime = now;
 
         writeAnalyticsJson(ANALYSIS_SERVER_DATA_FILE, existingConfig);

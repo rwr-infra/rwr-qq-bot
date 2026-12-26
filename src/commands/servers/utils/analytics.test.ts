@@ -255,4 +255,57 @@ describe('server analytics >7d stale filtering & pruning', () => {
 
         expect(isServerAnalyticsRecordStale(epoch, NOW)).toBe(true);
     });
+
+    it('resolves legacy leap-day 2/29 to the most recent leap year on non-leap dates like 2025-03-01', () => {
+        const marchFirst2025 = new Date(2025, 2, 1, 12, 0, 0).getTime();
+        const leapRecord: IServerAnalyticsRecord = {
+            serverKey: 'leap:1',
+            serverName: 'LeapLegacy',
+            data: [{ date: '12时', count: 3 }],
+            daysData: [{ date: '2/29', count: 3 }],
+        };
+
+        expect(isServerAnalyticsRecordStale(leapRecord, marchFirst2025)).toBe(
+            true,
+        );
+    });
+
+    it('resets stale history when a server returns after >7d downtime', () => {
+        const file: IServerAnalyticsFile = {
+            lastUpdateTime: NOW - SERVER_INACTIVE_TTL_MS - 10000,
+            records: [
+                {
+                    serverKey: 'back:1',
+                    serverName: 'Returning',
+                    data: [{ date: '10时', count: 99 }],
+                    daysData: [{ date: '12/15', count: 99 }],
+                    lastSeenAt: NOW - SERVER_INACTIVE_TTL_MS - 10000,
+                },
+            ],
+        };
+        mockReadAnalyticsJson.mockReturnValue(file);
+
+        AnalysticsServerTask.write(
+            [
+                {
+                    serverKey: 'back:1',
+                    serverName: 'Returning',
+                    date: '12时',
+                    dayDate: '1/2',
+                    count: 5,
+                },
+            ],
+            NOW,
+        );
+
+        expect(mockWriteAnalyticsJson).toHaveBeenCalledTimes(1);
+        const written = mockWriteAnalyticsJson.mock
+            .calls[0][1] as IServerAnalyticsFile;
+        expect(written.records).toHaveLength(1);
+        expect(written.records[0].data).toEqual([{ date: '12时', count: 5 }]);
+        expect(written.records[0].daysData).toEqual([
+            { date: '1/2', count: 5 },
+        ]);
+        expect(written.records[0].lastSeenAt).toBe(NOW);
+    });
 });
