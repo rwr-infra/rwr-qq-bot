@@ -9,51 +9,55 @@ import {
 import { BaseCanvas, CanvasSize } from '../../../services/baseCanvas';
 import { buildCanvasFont, CANVAS_FONT } from '../../../services/canvasFonts';
 import {
+    chamferRectPath,
+    colorWithAlpha,
     drawSegments,
     drawSegmentsAlphabeticCentered,
     measureSegmentsWidth,
     truncate,
     TextSegment,
 } from '../../../services/canvasHelpers';
-import { CANVAS_COLORS, CANVAS_RADIUS, CANVAS_SPACE } from '../../../services/canvasTheme';
+import { CANVAS_CHAMFER, CANVAS_COLORS, CANVAS_SPACE } from '../../../services/canvasTheme';
 import {
+    CANVAS_RAIL_W,
     clampCanvasWidth,
     renderCard,
-    renderPageTitle,
     renderSectionHeader,
+    renderTelemetryRail,
 } from '../../../services/canvasLayout';
 
 // ============================================================================
-// 布局常量(统一走设计 token, 见 src/services/canvasTheme.ts / canvasLayout.ts)
+// 布局常量 — 方案 07 (G&K Cyber Tactical)
 // ============================================================================
-const PAD = CANVAS_SPACE[6]; // 页面外边缘 24
-const TITLE_H = 56;
+const PAD = CANVAS_SPACE[6]; // 上/右/下外边距 24
+const CONTENT_X = CANVAS_RAIL_W + CANVAS_SPACE[5]; // 左侧遥测轨 28 + 20 = 48
+const TITLE_H = 74;
 const SECTION_GAP = CANVAS_SPACE[4];
 
 const CARD_GAP = CANVAS_SPACE[3]; // 卡片垂直间距 12
 const CARD_PAD_X = CANVAS_SPACE[4]; // 卡片左右内边距 16
-const CARD_PAD_Y = CANVAS_SPACE[4]; // 卡片上下内边距 16
-const NAME_H = 28; // 卡片第一行(服务器名)行高
-const NAME_TO_META_GAP = 6; // 名称行与元信息行之间的间距
+const CARD_PAD_Y = 14; // 卡片上下内边距
+const NAME_H = 26; // 卡片第一行(服务器名)行高
+const NAME_TO_META_GAP = 8; // 名称行与元信息行之间的间距
 const META_H = 22; // 卡片第二行(元信息)行高
+const OCC_BAR_W = 104; // 右侧内联占用条宽度
+const OCC_BAR_H = 6; // 右侧内联占用条高度
+const META_BAR_GAP = 16; // 元信息与占用条最小间距
 
-const SECTION_HEADER_H = 40;
+const SECTION_HEADER_H = 38;
 const OFFLINE_ROW_H = 28;
+const OFFLINE_PAD_Y = 6;
 
 const FOOTER_H = 40;
 
-// 配色统一取自共享主题
-const COLOR_TEXT = CANVAS_COLORS.TEXT;
-const COLOR_MUTED = CANVAS_COLORS.TEXT_MUTED;
-const MAP_TEXT_COLOR = CANVAS_COLORS.TEXT;
-
 const TITLE_TEXT = '在线服务器';
+const EYEBROW_TEXT = 'ACTIVE SERVER NODES // LIST';
 const HISTORY_SECTION_TITLE = '近5分钟离线服务器';
 const TITLE_GAP = 40; // 标题左侧文字与右侧统计之间的最小间距
 
 /**
- * 服务器列表画布 — 卡片式布局(与 PlayersCanvas 设计语言一致):
- *   标题 + 每个在线服务器一张圆角卡片(名称行 + 元信息行) + 近期离线区块 + 页脚
+ * 服务器列表画布 — 方案 07 格里芬次世代战术 HUD:
+ *   左侧 28px 竖排遥测轨 + 切角装甲板卡片(语义左竖条 + 占用进度条) + 绯红左色条离线警示
  * 画布宽度 clamp 到 [560, 880]。
  */
 export class ServersCanvas extends BaseCanvas {
@@ -84,6 +88,65 @@ export class ServersCanvas extends BaseCanvas {
         return `${server.address}:${server.port}`;
     }
 
+    /** 节点语义色: 满员琥珀金 / 空闲钛灰 / 活跃翡翠绿 */
+    private serverAccentColor(server: OnlineServerItem): string {
+        if (
+            server.max_players > 0 &&
+            server.current_players >= server.max_players
+        ) {
+            return CANVAS_COLORS.AMBER_500;
+        }
+        if (server.current_players === 0) {
+            return CANVAS_COLORS.WARM_500;
+        }
+        return CANVAS_COLORS.SUCCESS;
+    }
+
+    /** 在切角路径内裁剪绘制左侧语义竖条 */
+    private drawLeftAccentBar(
+        ctx: Canvas2DContext,
+        x: number,
+        y: number,
+        w: number,
+        h: number,
+        cut: number,
+        color: string,
+        barWidth = 3,
+    ): void {
+        ctx.save();
+        chamferRectPath(ctx, x, y, w, h, cut);
+        ctx.clip();
+        ctx.fillStyle = color;
+        ctx.fillRect(x, y, barWidth, h);
+        ctx.restore();
+    }
+
+    /** 右上角语义状态/占用率标签 */
+    private getStatusBadge(server: OnlineServerItem): {
+        text: string;
+        color: string;
+    } {
+        if (
+            server.max_players > 0 &&
+            server.current_players >= server.max_players
+        ) {
+            return { text: 'FULL', color: CANVAS_COLORS.AMBER_500 };
+        }
+        if (server.current_players === 0) {
+            return { text: 'IDLE', color: CANVAS_COLORS.WARM_300 };
+        }
+        const pct =
+            server.max_players > 0
+                ? Math.round(
+                      (server.current_players / server.max_players) * 100,
+                  )
+                : 0;
+        return {
+            text: `${pct}%`,
+            color: getCountColor(server.current_players, server.max_players),
+        };
+    }
+
     /** 卡片元信息行分段(人数 + 地图 + 时长) */
     private buildMetaSegments(server: OnlineServerItem): TextSegment[] {
         const sec = getServerInfoDisplaySectionText(server);
@@ -106,7 +169,7 @@ export class ServersCanvas extends BaseCanvas {
             },
             {
                 text: ' 玩家  ·  ',
-                color: COLOR_MUTED,
+                color: CANVAS_COLORS.TEXT_MUTED,
                 font: buildCanvasFont(
                     CANVAS_FONT.size.base,
                     CANVAS_FONT.weight.normal,
@@ -115,7 +178,7 @@ export class ServersCanvas extends BaseCanvas {
             },
             {
                 text: mapName,
-                color: MAP_TEXT_COLOR,
+                color: CANVAS_COLORS.AMBER_500,
                 font: buildCanvasFont(
                     CANVAS_FONT.size.base,
                     CANVAS_FONT.weight.bold,
@@ -124,7 +187,7 @@ export class ServersCanvas extends BaseCanvas {
             },
             {
                 text: '  ·  ',
-                color: COLOR_MUTED,
+                color: CANVAS_COLORS.TEXT_MUTED,
                 font: buildCanvasFont(
                     CANVAS_FONT.size.base,
                     CANVAS_FONT.weight.normal,
@@ -133,11 +196,11 @@ export class ServersCanvas extends BaseCanvas {
             },
             {
                 text: duration,
-                color: COLOR_MUTED,
+                color: CANVAS_COLORS.INFO,
                 font: buildCanvasFont(
-                    CANVAS_FONT.size.base,
+                    CANVAS_FONT.size.sm,
                     CANVAS_FONT.weight.normal,
-                    'sans',
+                    'mono',
                 ),
             },
         ];
@@ -150,7 +213,7 @@ export class ServersCanvas extends BaseCanvas {
         return [
             {
                 text: sec.serverSection,
-                color: COLOR_MUTED,
+                color: CANVAS_COLORS.TEXT_MUTED,
                 font: buildCanvasFont(
                     CANVAS_FONT.size.sm,
                     CANVAS_FONT.weight.normal,
@@ -159,11 +222,11 @@ export class ServersCanvas extends BaseCanvas {
             },
             {
                 text: sec.playersSection,
-                color: COLOR_MUTED,
+                color: CANVAS_COLORS.TEXT_MUTED,
                 font: buildCanvasFont(
                     CANVAS_FONT.size.sm,
                     CANVAS_FONT.weight.normal,
-                    'sans',
+                    'mono',
                 ),
             },
             {
@@ -177,11 +240,11 @@ export class ServersCanvas extends BaseCanvas {
             },
             {
                 text: `  ${elapsedMin}分钟前`,
-                color: CANVAS_COLORS.MUTED_DIMMER,
+                color: colorWithAlpha(CANVAS_COLORS.DANGER, 0.85),
                 font: buildCanvasFont(
                     CANVAS_FONT.size.sm,
                     CANVAS_FONT.weight.normal,
-                    'sans',
+                    'mono',
                 ),
             },
         ];
@@ -210,53 +273,61 @@ export class ServersCanvas extends BaseCanvas {
         return [
             {
                 text: `${this.serverList.length}`,
-                color: COLOR_TEXT,
+                color: CANVAS_COLORS.TEXT,
                 font: valueFont,
             },
-            { text: ' 服务器  ·  ', color: COLOR_MUTED, font: labelFont },
+            {
+                text: ' 节点  ·  ',
+                color: CANVAS_COLORS.TEXT_MUTED,
+                font: labelFont,
+            },
             {
                 text: `${totalPlayers}/${totalCapacity}`,
                 color: getCountColor(totalPlayers, totalCapacity),
                 font: valueFont,
             },
-            { text: ' 玩家在线', color: COLOR_MUTED, font: labelFont },
+            {
+                text: ' 在线',
+                color: CANVAS_COLORS.TEXT_MUTED,
+                font: labelFont,
+            },
         ];
     }
 
     private cardHeight(): number {
-        return (
-            CARD_PAD_Y +
-            NAME_H +
-            NAME_TO_META_GAP +
-            META_H +
-            CARD_PAD_Y
-        );
+        return CARD_PAD_Y + NAME_H + NAME_TO_META_GAP + META_H + CARD_PAD_Y;
     }
 
     /**
-     * 测量阶段: 计算画布宽高(clamp 到 [560, 880])。
+     * 测量阶段: 计算画布宽高(含左侧遥测轨宽度, clamp 到 [560, 880])。
      */
     private prepare() {
         const tmp = createCanvas(1, 1);
         const ctx = tmp.getContext('2d');
 
-        // (1) 卡片内容最大宽(名称行 / 元信息行)
+        // (1) 卡片内容最大宽(名称行 + 状态标签 / 元信息行 + 内联占用条)
         let cardContentW = 0;
-        ctx.font = buildCanvasFont(CANVAS_FONT.size.lg, 'bold', 'sans');
+        const badgeFont = buildCanvasFont(
+            CANVAS_FONT.size.xs,
+            CANVAS_FONT.weight.bold,
+            'mono',
+        );
         this.serverList.forEach((s) => {
-            cardContentW = Math.max(cardContentW, ctx.measureText(s.name).width);
+            ctx.font = buildCanvasFont(CANVAS_FONT.size.lg, 'bold', 'sans');
+            const nameW = ctx.measureText(s.name).width;
+            ctx.font = badgeFont;
+            const badgeW = ctx.measureText(this.getStatusBadge(s).text).width;
+            cardContentW = Math.max(cardContentW, nameW + 24 + badgeW + 16);
+
+            const metaW = measureSegmentsWidth(ctx, this.buildMetaSegments(s));
             cardContentW = Math.max(
                 cardContentW,
-                measureSegmentsWidth(ctx, this.buildMetaSegments(s)),
+                metaW + META_BAR_GAP + OCC_BAR_W,
             );
         });
 
-        // (2) 估算 footer 宽(renderFooter 写入 this.totalFooter; 禁用时为空)
-        this.renderFooter(ctx);
-        ctx.font = buildCanvasFont(CANVAS_FONT.size.xs);
-        const footerW = this.totalFooter
-            ? ctx.measureText(this.totalFooter).width
-            : 0;
+        // (2) 纯估算新版页脚最小宽度(不产生绘制副作用)
+        const footerW = this.estimateFooterWidth(ctx);
 
         // (3) 标题宽 / 离线区块宽
         const titleStatW = measureSegmentsWidth(
@@ -265,26 +336,29 @@ export class ServersCanvas extends BaseCanvas {
         );
         ctx.font = buildCanvasFont(CANVAS_FONT.size['2xl'], 'bold', 'sans');
         const titleLeftW = ctx.measureText(TITLE_TEXT).width;
-        const titleW = titleLeftW + TITLE_GAP + titleStatW;
+        ctx.font = buildCanvasFont(9, CANVAS_FONT.weight.bold, 'mono');
+        const eyebrowW = 20 + ctx.measureText(EYEBROW_TEXT).width;
+        const titleW = Math.max(eyebrowW, titleLeftW + TITLE_GAP + titleStatW);
 
         let offlineW = 0;
         if (this.historicalServers.length > 0) {
-            ctx.font = buildCanvasFont(CANVAS_FONT.size.xl, 'bold', 'sans');
-            offlineW = ctx.measureText(HISTORY_SECTION_TITLE).width + 14;
+            ctx.font = buildCanvasFont(CANVAS_FONT.size.lg, 'bold', 'sans');
+            offlineW = ctx.measureText(HISTORY_SECTION_TITLE).width + 110;
             this.historicalServers.forEach((s) => {
                 offlineW = Math.max(
                     offlineW,
-                    measureSegmentsWidth(ctx, this.buildOfflineSegments(s)),
+                    measureSegmentsWidth(ctx, this.buildOfflineSegments(s)) +
+                        28,
                 );
             });
         }
 
-        // (4) 整图宽高(内容自然宽 clamp)
+        // (4) 整图宽高(计入左侧遥测轨 CONTENT_X 与右边距 PAD)
         const naturalW = Math.max(
-            PAD * 2 + titleW,
-            PAD * 2 + cardContentW + CARD_PAD_X * 2,
-            PAD * 2 + offlineW,
-            20 + footerW,
+            CONTENT_X + titleW + PAD,
+            CONTENT_X + cardContentW + CARD_PAD_X * 2 + PAD,
+            CONTENT_X + offlineW + PAD,
+            footerW,
         );
         this.renderWidth = clampCanvasWidth(naturalW);
         this.renderHeight = this.computeHeight();
@@ -308,6 +382,7 @@ export class ServersCanvas extends BaseCanvas {
             h +=
                 SECTION_HEADER_H +
                 this.historicalServers.length * OFFLINE_ROW_H +
+                OFFLINE_PAD_Y * 2 +
                 SECTION_GAP;
         }
 
@@ -316,44 +391,131 @@ export class ServersCanvas extends BaseCanvas {
     }
 
     private renderTitle(ctx: Canvas2DContext, y: number): number {
-        return renderPageTitle(
-            ctx,
-            PAD,
-            y,
-            TITLE_TEXT,
-            this.buildTitleStatSegments(),
-            { rightX: this.renderWidth - PAD },
+        const areaW = this.renderWidth - CONTENT_X - PAD;
+
+        // 琥珀金眉标
+        ctx.fillStyle = CANVAS_COLORS.AMBER_500;
+        ctx.fillRect(CONTENT_X, y + 6, 14, 2);
+
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.font = buildCanvasFont(9, CANVAS_FONT.weight.bold, 'mono');
+        ctx.fillStyle = CANVAS_COLORS.TEXT_MUTED;
+        ctx.fillText(EYEBROW_TEXT, CONTENT_X + 20, y + 7);
+
+        // 主标题
+        const titleTopY = y + 18;
+        ctx.textBaseline = 'top';
+        ctx.font = buildCanvasFont(
+            CANVAS_FONT.size['2xl'],
+            CANVAS_FONT.weight.bold,
+            'sans',
         );
+        ctx.fillStyle = CANVAS_COLORS.TEXT;
+        ctx.fillText(TITLE_TEXT, CONTENT_X, titleTopY);
+
+        // 右侧统计分段(与主标题按 alphabetic baseline 对齐)
+        ctx.textBaseline = 'alphabetic';
+        const titleMetrics = ctx.measureText(TITLE_TEXT);
+        const titleBaselineY = titleTopY + titleMetrics.emHeightAscent;
+        drawSegments(
+            ctx,
+            this.renderWidth - PAD,
+            titleBaselineY,
+            this.buildTitleStatSegments(),
+            'right',
+        );
+
+        // 底部分隔线 + 左侧琥珀金高亮段
+        const dividerY = y + 60;
+        ctx.fillStyle = CANVAS_COLORS.BORDER_WEAK;
+        ctx.fillRect(CONTENT_X, dividerY, areaW, 1);
+        ctx.fillStyle = CANVAS_COLORS.AMBER_500;
+        ctx.fillRect(CONTENT_X, dividerY - 0.5, 64, 2);
+
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        return y + TITLE_H;
     }
 
     private renderServerCards(ctx: Canvas2DContext, y: number): number {
-        const cardX = PAD;
-        const cardW = this.renderWidth - PAD * 2;
+        const cardX = CONTENT_X;
+        const cardW = this.renderWidth - CONTENT_X - PAD;
         const contentW = cardW - CARD_PAD_X * 2;
         const cardH = this.cardHeight();
+        const badgeFont = buildCanvasFont(
+            CANVAS_FONT.size.xs,
+            CANVAS_FONT.weight.bold,
+            'mono',
+        );
 
         this.serverList.forEach((server, i) => {
-            // 卡片背景 + 投影
-            renderCard(ctx, cardX, y, cardW, cardH);
+            const accent = this.serverAccentColor(server);
+            const countColor = getCountColor(
+                server.current_players,
+                server.max_players,
+            );
 
-            // 名称行
+            // 切角装甲板卡片 + 钛灰描边 + 阴影
+            renderCard(ctx, cardX, y, cardW, cardH, {
+                radius: CANVAS_CHAMFER.sm,
+            });
+            this.drawLeftAccentBar(
+                ctx,
+                cardX,
+                y,
+                cardW,
+                cardH,
+                CANVAS_CHAMFER.sm,
+                accent,
+                3,
+            );
+
+            // 右上角切角状态标签
+            const badge = this.getStatusBadge(server);
+            ctx.font = badgeFont;
+            const badgeTextW = ctx.measureText(badge.text).width;
+            const badgeW = Math.ceil(badgeTextW + 16);
+            const badgeH = 20;
+            const badgeX = cardX + cardW - CARD_PAD_X - badgeW;
+            const nameMidY = y + CARD_PAD_Y + NAME_H / 2;
+            const badgeY = nameMidY - badgeH / 2;
+
+            chamferRectPath(ctx, badgeX, badgeY, badgeW, badgeH, 4);
+            ctx.fillStyle = colorWithAlpha(badge.color, 0.14);
+            ctx.fill();
+            ctx.lineWidth = 1;
+            ctx.strokeStyle = colorWithAlpha(badge.color, 0.45);
+            ctx.stroke();
+
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillStyle = badge.color;
+            ctx.fillText(badge.text, badgeX + badgeW / 2, nameMidY);
+
+            // 名称行(避让右上角标签)
+            const nameMaxW = Math.max(80, contentW - badgeW - 12);
             ctx.textAlign = 'left';
             ctx.textBaseline = 'middle';
             ctx.font = buildCanvasFont(CANVAS_FONT.size.lg, 'bold', 'sans');
-            ctx.fillStyle = COLOR_TEXT;
+            ctx.fillStyle = CANVAS_COLORS.TEXT;
             ctx.fillText(
-                truncate(ctx, server.name, contentW),
+                truncate(ctx, server.name, nameMaxW),
                 cardX + CARD_PAD_X,
-                y + CARD_PAD_Y + NAME_H / 2,
+                nameMidY,
             );
 
-            // 元信息行(混用 15pt mono 人数与 11pt sans 时长,
-            // 以 mono 人数字体为参考按 alphabetic baseline 对齐)
+            // 元信息行 + 右侧内联占用进度条
+            const metaMidY =
+                y + CARD_PAD_Y + NAME_H + NAME_TO_META_GAP + META_H / 2;
+            const metaSegments = this.buildMetaSegments(server);
+            const metaW = measureSegmentsWidth(ctx, metaSegments);
+
             drawSegmentsAlphabeticCentered(
                 ctx,
                 cardX + CARD_PAD_X,
-                y + CARD_PAD_Y + NAME_H + NAME_TO_META_GAP + META_H / 2,
-                this.buildMetaSegments(server),
+                metaMidY,
+                metaSegments,
                 'left',
                 buildCanvasFont(
                     CANVAS_FONT.size.lg,
@@ -362,6 +524,33 @@ export class ServersCanvas extends BaseCanvas {
                 ),
                 '0/20',
             );
+
+            if (metaW + META_BAR_GAP + OCC_BAR_W <= contentW) {
+                const barX = cardX + cardW - CARD_PAD_X - OCC_BAR_W;
+                const barY = metaMidY - OCC_BAR_H / 2;
+
+                ctx.fillStyle = CANVAS_COLORS.BG_OVERLAY_WEAK;
+                ctx.fillRect(barX, barY, OCC_BAR_W, OCC_BAR_H);
+                ctx.strokeStyle = CANVAS_COLORS.LINE_WEAK;
+                ctx.lineWidth = 1;
+                ctx.strokeRect(barX, barY, OCC_BAR_W, OCC_BAR_H);
+
+                const ratio =
+                    server.max_players > 0
+                        ? Math.min(
+                              1,
+                              Math.max(
+                                  0,
+                                  server.current_players / server.max_players,
+                              ),
+                          )
+                        : 0;
+                if (ratio > 0) {
+                    const fillW = Math.max(3, Math.round(OCC_BAR_W * ratio));
+                    ctx.fillStyle = countColor;
+                    ctx.fillRect(barX, barY, fillW, OCC_BAR_H);
+                }
+            }
 
             y += cardH;
             if (i < this.serverList.length - 1) {
@@ -378,30 +567,72 @@ export class ServersCanvas extends BaseCanvas {
     }
 
     private renderOfflineSection(ctx: Canvas2DContext, y: number): number {
-        if (this.historicalServers.length === 0) {
+        const count = this.historicalServers.length;
+        if (count === 0) {
             return y;
         }
 
-        y = renderSectionHeader(ctx, y, HISTORY_SECTION_TITLE, '', {
-            x: PAD,
-            rightX: this.renderWidth - PAD,
-        });
+        const areaW = this.renderWidth - CONTENT_X - PAD;
 
-        this.historicalServers.forEach((server) => {
-            const midY = y + OFFLINE_ROW_H / 2;
-            ctx.textBaseline = 'middle';
+        y = renderSectionHeader(
+            ctx,
+            y,
+            HISTORY_SECTION_TITLE,
+            `${count} OFFLINE`,
+            {
+                x: CONTENT_X,
+                rightX: this.renderWidth - PAD,
+                height: SECTION_HEADER_H,
+            },
+        );
+
+        const bannerH = count * OFFLINE_ROW_H + OFFLINE_PAD_Y * 2;
+        chamferRectPath(
+            ctx,
+            CONTENT_X,
+            y,
+            areaW,
+            bannerH,
+            CANVAS_CHAMFER.sm,
+        );
+        ctx.fillStyle = colorWithAlpha(CANVAS_COLORS.DANGER, 0.08);
+        ctx.fill();
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = CANVAS_COLORS.BORDER_WEAK;
+        ctx.stroke();
+
+        this.drawLeftAccentBar(
+            ctx,
+            CONTENT_X,
+            y,
+            areaW,
+            bannerH,
+            CANVAS_CHAMFER.sm,
+            CANVAS_COLORS.DANGER,
+            3,
+        );
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(CONTENT_X, y, Math.max(0, areaW - 12), bannerH);
+        ctx.clip();
+        ctx.textBaseline = 'middle';
+        this.historicalServers.forEach((server, i) => {
+            const rowY = y + OFFLINE_PAD_Y + i * OFFLINE_ROW_H;
+            const midY = rowY + OFFLINE_ROW_H / 2;
             drawSegments(
                 ctx,
-                PAD,
+                CONTENT_X + 14,
                 midY,
                 this.buildOfflineSegments(server),
                 'left',
             );
-            y += OFFLINE_ROW_H;
         });
+        ctx.restore();
 
-        y += SECTION_GAP;
+        y += bannerH + SECTION_GAP;
         ctx.textBaseline = 'top';
+        ctx.textAlign = 'left';
         return y;
     }
 
@@ -418,7 +649,18 @@ export class ServersCanvas extends BaseCanvas {
         return CANVAS_COLORS.BG;
     }
 
+    protected getFooterLeftOffset(): number {
+        return CONTENT_X;
+    }
+
     protected paint(ctx: Canvas2DContext): number {
+        renderTelemetryRail(
+            ctx,
+            this.renderHeight,
+            'RWR.LIST // #s',
+            'ACTIVE NODES',
+        );
+
         let y = PAD;
         y = this.renderTitle(ctx, y);
         y = this.renderServerCards(ctx, y);

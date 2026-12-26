@@ -138,6 +138,16 @@ export abstract class BaseCanvas {
         return undefined;
     }
 
+    /** 页脚左侧起始偏移(含左侧竖排遥测轨的画布覆写以对齐正文左边界) */
+    protected getFooterLeftOffset(): number {
+        return 24;
+    }
+
+    /** 页脚右侧留白 */
+    protected getFooterRightPadding(): number {
+        return 24;
+    }
+
     /**
      * 统一的渲染生命周期(模板方法):
      * record → measure → 建画布 → 填底 + 背景图 → paint → footer → 写文件。
@@ -158,7 +168,7 @@ export abstract class BaseCanvas {
 
             const footerY = await this.paint(ctx, size);
             this.renderStartY = footerY;
-            this.renderFooter(ctx);
+            this.renderFooter(ctx, size.width);
 
             return this.writeFile(canvas, this.getFileName());
         } catch (err) {
@@ -203,7 +213,8 @@ export abstract class BaseCanvas {
 
         const widthRatio = width / imgWidth;
         const heightRatio = height / imgHeight;
-        const scale = Math.min(widthRatio, heightRatio);
+        // 使用 cover 策略铺满整张画布, 消除黑边
+        const scale = Math.max(widthRatio, heightRatio);
 
         const scaledWidth = imgWidth * scale;
         const scaledHeight = imgHeight * scale;
@@ -212,27 +223,117 @@ export abstract class BaseCanvas {
 
         ctx.drawImage(img, x, y, scaledWidth, scaledHeight);
 
-        // 添加半透明蒙层
-        ctx.fillStyle = CANVAS_COLORS.BG_IMG_OVERLAY;
-        ctx.fillRect(0, 0, width, height); // 绘制蒙层
+        // 径向暗角蒙层: 中心约 46% 通透展现背景图, 边缘压暗保构图
+        const cx = width / 2;
+        const cy = height * 0.42;
+        const outerR = Math.hypot(width, height) * 0.62;
+        const hasGradient = typeof ctx.createRadialGradient === 'function';
+        if (hasGradient) {
+            const grad = ctx.createRadialGradient(cx, cy, Math.min(width, height) * 0.08, cx, cy, outerR);
+            grad.addColorStop(0, CANVAS_COLORS.BG_IMG_OVERLAY);
+            grad.addColorStop(1, CANVAS_COLORS.BG_IMG_VIGNETTE);
+            ctx.fillStyle = grad;
+        } else {
+            ctx.fillStyle = CANVAS_COLORS.BG_IMG_OVERLAY;
+        }
+        ctx.fillRect(0, 0, width, height);
+
+        // 方案 07 微弱冷曜石/琥珀金角落氛围光
+        if (hasGradient) {
+            const g1 = ctx.createRadialGradient(0, 0, 0, 0, 0, Math.min(width, height) * 0.72);
+            g1.addColorStop(0, CANVAS_COLORS.GLOW_GOLD);
+            g1.addColorStop(1, 'rgba(0,0,0,0)');
+            ctx.fillStyle = g1;
+            ctx.fillRect(0, 0, width, height);
+
+            const g2 = ctx.createRadialGradient(width, height, 0, width, height, Math.min(width, height) * 0.65);
+            g2.addColorStop(0, CANVAS_COLORS.GLOW_CYAN);
+            g2.addColorStop(1, 'rgba(0,0,0,0)');
+            ctx.fillStyle = g2;
+            ctx.fillRect(0, 0, width, height);
+        }
     }
 
-    renderFooter(context: Canvas2DContext) {
+    /** 纯估算新版战术页脚最小宽度(不产生绘制副作用, 供 measure 阶段使用) */
+    protected estimateFooterWidth(context: Canvas2DContext): number {
+        if (process.env.CANVAS_FOOTER_DISABLE === '1') {
+            return 0;
+        }
+        const prevFont = context.font;
+        context.font = buildCanvasFont(9, 'bold', 'mono');
+        const brandW = context.measureText('RWR QQ BOT').width;
+        context.font = buildCanvasFont(9, 'normal', 'mono');
+        const restW = context.measureText('  //  999ms    2026-12-26 21:14:00').width;
+        context.font = prevFont;
+        return Math.ceil(
+            this.getFooterLeftOffset() + 10 + brandW + restW + this.getFooterRightPadding(),
+        );
+    }
+
+    renderFooter(context: Canvas2DContext, canvasWidth?: number) {
         if (process.env.CANVAS_FOOTER_DISABLE === '1') {
             return;
         }
 
-        context.fillStyle = '#fff';
-        context.font = buildCanvasFont(10);
-        context.textAlign = 'left';
-
         const fixedTime = getFixedFooterTime();
         const endTime = fixedTime ?? dayjs();
+        const calcCost =
+            fixedTime || !this.startTime
+                ? 0
+                : Math.max(0, endTime.diff(this.startTime));
 
-        const calcCost = fixedTime ? 0 : endTime.diff(this.startTime);
-        const footerText = getFooterText(calcCost, endTime);
-        this.totalFooter = footerText;
-        context.fillText(footerText, 10, this.renderStartY + 20);
+        // 保留 totalFooter 语义供宽度估算与单元测试断言
+        this.totalFooter = getFooterText(calcCost, endTime);
+
+        const leftX = this.getFooterLeftOffset();
+        const rightPad = this.getFooterRightPadding();
+        const hasWidth = typeof canvasWidth === 'number' && canvasWidth > leftX + rightPad + 120;
+        const lineY = this.renderStartY + 6;
+        const midY = this.renderStartY + 22;
+
+        // 顶部分隔细线
+        if (hasWidth) {
+            context.fillStyle = CANVAS_COLORS.BORDER_WEAK;
+            context.fillRect(leftX, lineY, canvasWidth - leftX - rightPad, 1);
+            context.fillStyle = CANVAS_COLORS.AMBER_500;
+            context.fillRect(leftX, lineY, 24, 1);
+        }
+
+        const prevBaseline = context.textBaseline;
+        context.textBaseline = 'middle';
+
+        // 左侧: 金色小方标 + RWR QQ BOT // <cost>ms
+        const brandText = 'RWR QQ BOT';
+        const costText = `  //  ${calcCost}ms`;
+        const timeText = endTime.format('YYYY-MM-DD HH:mm:ss');
+
+        context.fillStyle = CANVAS_COLORS.AMBER_500;
+        context.fillRect(leftX, midY - 2, 4, 4);
+
+        const textStartX = leftX + 10;
+        context.textAlign = 'left';
+        context.font = buildCanvasFont(9, 'bold', 'mono');
+        context.fillStyle = CANVAS_COLORS.TEXT_MUTED;
+        context.fillText(brandText, textStartX, midY);
+        const brandW = context.measureText(brandText).width;
+
+        context.font = buildCanvasFont(9, 'normal', 'mono');
+        context.fillStyle = CANVAS_COLORS.WARM_400;
+        context.fillText(costText, textStartX + brandW, midY);
+
+        // 右侧: 等宽时间戳(无冗余 .000); 无宽度参数时紧随左侧绘制以兼容单测
+        if (hasWidth) {
+            context.textAlign = 'right';
+            context.fillStyle = CANVAS_COLORS.WARM_400;
+            context.fillText(timeText, canvasWidth - rightPad, midY);
+            context.textAlign = 'left';
+        } else {
+            const costW = context.measureText(costText).width;
+            context.fillStyle = CANVAS_COLORS.WARM_400;
+            context.fillText(`  ·  ${timeText}`, textStartX + brandW + costW, midY);
+        }
+
+        context.textBaseline = prevBaseline;
     }
 
     record() {

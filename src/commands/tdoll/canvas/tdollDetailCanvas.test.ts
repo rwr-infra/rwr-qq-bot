@@ -22,6 +22,10 @@ vi.mock('../../../services/canvasBackend', () => {
         stroke: vi.fn(),
         save: vi.fn(),
         restore: vi.fn(),
+        translate: vi.fn(),
+        rotate: vi.fn(),
+        setLineDash: vi.fn(),
+        arc: vi.fn(),
         clip: vi.fn(),
         drawImage: vi.fn(),
     });

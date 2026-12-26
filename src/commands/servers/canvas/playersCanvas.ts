@@ -325,12 +325,8 @@ export class PlayersCanvas extends BaseCanvas {
             0,
         );
 
-        // (5) 估算 footer 宽(renderFooter 写入 this.totalFooter; 禁用时为空)
-        this.renderFooter(ctx);
-        ctx.font = buildCanvasFont(CANVAS_FONT.size.xs);
-        const footerW = this.totalFooter
-            ? ctx.measureText(this.totalFooter).width
-            : 0;
+        // (5) 纯估算新版页脚最小宽度(不产生绘制副作用)
+        const footerW = this.estimateFooterWidth(ctx);
 
         // (6) 标题宽 / 离线区块宽
         const titleStatW = measureSegmentsWidth(
@@ -358,7 +354,7 @@ export class PlayersCanvas extends BaseCanvas {
             PAD * 2 + titleW,
             PAD * 2 + Math.max(headerMaxW, maxChipLineW) + CARD_PAD_X * 2,
             PAD * 2 + offlineW,
-            20 + footerW,
+            footerW,
         );
         this.renderWidth = clampCanvasWidth(naturalW);
         this.renderHeight = this.computeHeight();

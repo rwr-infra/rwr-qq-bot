@@ -20,9 +20,6 @@ export default defineConfig({
             reporter: ['text', 'json', 'cobertura', 'html', 'lcov'],
         },
         includeSource: ['src'],
-        reporters: [
-            'default',
-            ['vitest-sonar-reporter', { outputFile: 'sonar-report.xml' }],
-        ],
+        reporters: ['default'],
     },
 });

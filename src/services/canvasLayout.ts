@@ -2,12 +2,14 @@ import { Canvas2DContext } from './canvasBackend';
 import { buildCanvasFont, CANVAS_FONT } from './canvasFonts';
 import {
     CanvasShadow,
+    CANVAS_CHAMFER,
     CANVAS_COLORS,
     CANVAS_RADIUS,
     CANVAS_SHADOW,
     CANVAS_SPACE,
 } from './canvasTheme';
 import {
+    chamferRectPath,
     drawSegments,
     measureSegmentsWidth,
     roundRectPath,
@@ -28,6 +30,8 @@ import {
 /** 服务器类 canvas 的宽度 clamp 区间 */
 export const CANVAS_MIN_WIDTH = 560;
 export const CANVAS_MAX_WIDTH = 880;
+/** 方案 07 左侧竖排遥测轨宽度(需要时绘制在画布最左侧) */
+export const CANVAS_RAIL_W = 28;
 
 /** 卡片内容最大可用宽(按 MAX_WIDTH 与标准 PAD/卡片内边距推算, measure 与 paint 共用) */
 export const CANVAS_CARD_CONTENT_MAX_W =
@@ -145,7 +149,62 @@ export interface SectionHeaderOptions {
     height?: number;
 }
 
-/** 小节标题(xl sans + accent 竖条), 可选右侧说明文字; 竖条与文字均垂直居中 */
+/**
+ * 方案 07 左侧竖排遥测轨(G&K Cyber Tactical 标志性结构)。
+ */
+export function renderTelemetryRail(
+    ctx: Canvas2DContext,
+    height: number,
+    topLabel = 'RWR.OPS // 07',
+    bottomLabel = 'LIVE TELEMETRY',
+): void {
+    ctx.save();
+    ctx.fillStyle = CANVAS_COLORS.RAIL_BG;
+    ctx.fillRect(0, 0, CANVAS_RAIL_W, height);
+    ctx.fillStyle = CANVAS_COLORS.RAIL_BORDER;
+    ctx.fillRect(CANVAS_RAIL_W - 1, 0, 1, height);
+
+    // 上下竖排英文标识
+    ctx.font = buildCanvasFont(8, CANVAS_FONT.weight.bold, 'mono');
+    ctx.fillStyle = CANVAS_COLORS.AMBER_500;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    const topLabelY = 62;
+    const topLabelHalf = ctx.measureText(topLabel).width / 2;
+    ctx.save();
+    ctx.translate(CANVAS_RAIL_W / 2, topLabelY);
+    ctx.rotate(-Math.PI / 2);
+    ctx.fillText(topLabel, 0, 0);
+    ctx.restore();
+
+    const showBottomLabel = height >= 260;
+    const bottomLabelY = height - 68;
+    const bottomLabelHalf = showBottomLabel
+        ? ctx.measureText(bottomLabel).width / 2
+        : 0;
+    if (showBottomLabel) {
+        ctx.save();
+        ctx.translate(CANVAS_RAIL_W / 2, bottomLabelY);
+        ctx.rotate(-Math.PI / 2);
+        ctx.fillText(bottomLabel, 0, 0);
+        ctx.restore();
+    }
+
+    // 中间金色短竖条: 仅在与上下竖排标签有足够间距时绘制(避免矮画布重叠)
+    const barH = Math.min(42, Math.max(18, height * 0.1));
+    const barY = (height - barH) / 2;
+    const clearsTop = barY >= topLabelY + topLabelHalf + 12;
+    const clearsBottom =
+        !showBottomLabel ||
+        barY + barH <= bottomLabelY - bottomLabelHalf - 12;
+    if (clearsTop && clearsBottom) {
+        ctx.fillRect((CANVAS_RAIL_W - 3) / 2, barY, 3, barH);
+    }
+    ctx.restore();
+}
+
+/** 小节标题(xl sans + 琥珀金竖条 + 右侧等宽说明), 垂直居中 */
 export function renderSectionHeader(
     ctx: Canvas2DContext,
     y: number,
@@ -161,29 +220,22 @@ export function renderSectionHeader(
     ctx.textBaseline = 'middle';
 
     ctx.font = buildCanvasFont(
-        CANVAS_FONT.size.xl,
+        CANVAS_FONT.size.lg,
         CANVAS_FONT.weight.bold,
         'sans',
     );
-    const titleMetrics = ctx.measureText(title);
-    const titleAscent = titleMetrics.actualBoundingBoxAscent;
-    const titleDescent = titleMetrics.actualBoundingBoxDescent;
-    const textTop = midY - titleAscent;
-    const textBottom = midY + titleDescent;
-    const barTop = Math.max(y, textTop);
-    const barBottom = Math.min(y + height, textBottom);
     ctx.fillStyle = CANVAS_COLORS.AMBER_500;
-    ctx.fillRect(x, barTop, 4, barBottom - barTop);
+    ctx.fillRect(x, midY - 7, 5, 14);
 
     ctx.fillStyle = CANVAS_COLORS.TEXT;
-    ctx.fillText(title, x + 14, midY);
+    ctx.fillText(title, x + 13, midY);
 
     if (rightNote) {
         ctx.textAlign = 'right';
         ctx.font = buildCanvasFont(
-            CANVAS_FONT.size.sm,
-            CANVAS_FONT.weight.normal,
-            'sans',
+            CANVAS_FONT.size.xs,
+            CANVAS_FONT.weight.bold,
+            'mono',
         );
         ctx.fillStyle = CANVAS_COLORS.TEXT_MUTED;
         ctx.fillText(
@@ -209,7 +261,7 @@ export interface CardOptions {
     shadow?: CanvasShadow | null;
 }
 
-/** 圆角卡片 + 默认 shadow-1(顶层卡片统一投影, 与背景形成层级) */
+/** 方案 07 切角装甲板卡片 + 钛灰描边 + 默认 shadow-1 */
 export function renderCard(
     ctx: Canvas2DContext,
     x: number,
@@ -218,12 +270,19 @@ export function renderCard(
     h: number,
     options: CardOptions = {},
 ): void {
-    const radius = options.radius ?? CANVAS_RADIUS.lg;
+    const cut = options.radius === 0 ? 0 : Math.min(options.radius ?? CANVAS_CHAMFER.md, CANVAS_CHAMFER.lg);
     const shadow = options.shadow === undefined ? CANVAS_SHADOW[1] : options.shadow;
     const draw = () => {
+        if (cut > 0) {
+            chamferRectPath(ctx, x, y, w, h, cut);
+        } else {
+            roundRectPath(ctx, x, y, w, h, 0);
+        }
         ctx.fillStyle = options.fillStyle ?? CANVAS_COLORS.BG_OVERLAY;
-        roundRectPath(ctx, x, y, w, h, radius);
         ctx.fill();
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = CANVAS_COLORS.BORDER;
+        ctx.stroke();
     };
     if (shadow) {
         withShadow(ctx, shadow, draw);
@@ -243,7 +302,7 @@ export interface KpiCardOptions {
     sub?: string;
 }
 
-/** KPI 卡片: label(sm muted) + value(2xl mono) + sub(sm muted) */
+/** 方案 07 切角 KPI 装甲卡: 右上战术色标条 + label + 大号等宽数值 + sub */
 export function renderKpiCard(
     ctx: Canvas2DContext,
     opts: KpiCardOptions,
@@ -251,19 +310,23 @@ export function renderKpiCard(
     const { x, y, w, h, label, value, valueColor = CANVAS_COLORS.TEXT, sub } =
         opts;
 
-    renderCard(ctx, x, y, w, h);
+    renderCard(ctx, x, y, w, h, { radius: CANVAS_CHAMFER.sm });
+
+    // 右上角 28px 语义微条
+    ctx.fillStyle = valueColor === CANVAS_COLORS.TEXT ? CANVAS_COLORS.INFO : valueColor;
+    ctx.fillRect(x + w - 28, y, 28, 2);
 
     const innerX = x + CANVAS_SPACE[4];
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
 
     ctx.font = buildCanvasFont(
-        CANVAS_FONT.size.sm,
-        CANVAS_FONT.weight.normal,
-        'sans',
+        CANVAS_FONT.size.xs,
+        CANVAS_FONT.weight.bold,
+        'mono',
     );
     ctx.fillStyle = CANVAS_COLORS.TEXT_MUTED;
-    ctx.fillText(label, innerX, y + 14);
+    ctx.fillText(label, innerX, y + 13);
 
     ctx.font = buildCanvasFont(
         CANVAS_FONT.size['2xl'],
@@ -271,7 +334,7 @@ export function renderKpiCard(
         'mono',
     );
     ctx.fillStyle = valueColor;
-    ctx.fillText(truncate(ctx, value, w - CANVAS_SPACE[8]), innerX, y + 36);
+    ctx.fillText(truncate(ctx, value, w - CANVAS_SPACE[8]), innerX, y + 34);
 
     if (sub) {
         ctx.font = buildCanvasFont(
@@ -280,7 +343,7 @@ export function renderKpiCard(
             'sans',
         );
         ctx.fillStyle = CANVAS_COLORS.TEXT_MUTED;
-        ctx.fillText(truncate(ctx, sub, w - CANVAS_SPACE[8]), innerX, y + 72);
+        ctx.fillText(truncate(ctx, sub, w - CANVAS_SPACE[8]), innerX, y + 70);
     }
 
     ctx.textBaseline = 'top';

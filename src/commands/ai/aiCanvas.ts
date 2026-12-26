@@ -1,6 +1,7 @@
 import { BaseCanvas, CanvasSize } from '../../services/baseCanvas';
 import { createCanvas, type Canvas2DContext } from '../../services/canvasBackend';
 import { buildCanvasFont } from '../../services/canvasFonts';
+import { CANVAS_COLORS } from '../../services/canvasTheme';
 
 const CONTENT_FONT = buildCanvasFont(16);
 const TITLE_FONT = buildCanvasFont(20);
@@ -112,7 +113,7 @@ export class AiCanvas extends BaseCanvas {
     }
 
     private renderRect(context: Canvas2DContext) {
-        context.strokeStyle = '#f48225';
+        context.strokeStyle = CANVAS_COLORS.AMBER_500;
         context.rect(
             OUTER_PADDING,
             this.renderStartY,
@@ -127,7 +128,7 @@ export class AiCanvas extends BaseCanvas {
         context.font = SECTION_FONT;
         context.textAlign = 'left';
         context.textBaseline = 'top';
-        context.fillStyle = '#60a5fa';
+        context.fillStyle = CANVAS_COLORS.INFO;
         context.fillText(text, CONTENT_START_X, this.renderStartY);
         this.renderStartY += LINE_HEIGHT;
     }
@@ -154,7 +155,7 @@ export class AiCanvas extends BaseCanvas {
     }
 
     protected getBgColor(): string {
-        return '#451a03';
+        return CANVAS_COLORS.BG;
     }
 
     protected paint(context: Canvas2DContext): number {
