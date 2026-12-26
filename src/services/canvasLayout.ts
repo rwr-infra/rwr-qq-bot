@@ -758,3 +758,77 @@ export function renderOfflineAlertBar(
     drawInkCenteredText(ctx, agoText, x + w - 14, midY);
     ctx.restore();
 }
+
+export interface MapPlateOptions {
+    duration?: string;
+    maxW?: number;
+    height?: number;
+    fontPt?: number;
+    align?: 'left' | 'right';
+}
+
+/**
+ * 一等公民地图铭牌(与服务器名、负载同级视觉权重): 琥珀金左竖条 + 微底 + 等宽粗体地图名。
+ */
+export function renderMapPlate(
+    ctx: Canvas2DContext,
+    anchorX: number,
+    midY: number,
+    mapName: string,
+    options: MapPlateOptions = {},
+): number {
+    const h = options.height ?? 26;
+    const fontPt = options.fontPt ?? 12;
+    const maxW = options.maxW ?? 220;
+    const dur =
+        options.duration && options.duration !== '-' ? options.duration : '';
+
+    const mapFont = buildCanvasFont(fontPt, CANVAS_FONT.weight.bold, 'mono');
+    const durFont = buildCanvasFont(9.5, CANVAS_FONT.weight.normal, 'mono');
+    const padL = 11;
+    const padR = 10;
+
+    ctx.save();
+    let durW = 0;
+    if (dur) {
+        ctx.font = durFont;
+        durW = ctx.measureText(` · ${dur}`).width;
+    }
+
+    ctx.font = mapFont;
+    const mapText = truncate(
+        ctx,
+        mapName || '-',
+        Math.max(40, maxW - padL - padR - durW),
+    );
+    const mapW = ctx.measureText(mapText).width;
+    const totalW = Math.ceil(padL + mapW + durW + padR);
+    const drawX = options.align === 'right' ? anchorX - totalW : anchorX;
+    const drawY = midY - h / 2;
+
+    chamferRectPath(ctx, drawX, drawY, totalW, h, 4);
+    ctx.fillStyle = colorWithAlpha(CANVAS_COLORS.AMBER_500, 0.14);
+    ctx.fill();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = colorWithAlpha(CANVAS_COLORS.AMBER_500, 0.45);
+    ctx.stroke();
+
+    // 左侧 3px 琥珀金强调竖条(裁剪至切角)
+    chamferRectPath(ctx, drawX, drawY, totalW, h, 4);
+    ctx.clip();
+    ctx.fillStyle = CANVAS_COLORS.AMBER_500;
+    ctx.fillRect(drawX, drawY, 3, h);
+
+    ctx.textAlign = 'left';
+    ctx.font = mapFont;
+    ctx.fillStyle = CANVAS_COLORS.AMBER_400;
+    drawInkCenteredText(ctx, mapText, drawX + padL, midY);
+
+    if (dur) {
+        ctx.font = durFont;
+        ctx.fillStyle = CANVAS_COLORS.TEXT_MUTED;
+        drawInkCenteredText(ctx, ` · ${dur}`, drawX + padL + mapW, midY);
+    }
+    ctx.restore();
+    return totalW;
+}

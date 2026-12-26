@@ -25,6 +25,7 @@ import {
     getSegmentedLoadBarWidth,
     measureMiniTagWidth,
     renderCard,
+    renderMapPlate,
     renderMiniTag,
     renderTacticalHeader,
     renderTelemetryRail,
@@ -456,7 +457,7 @@ export class WhereisCanvas extends BaseCanvas {
                         : CANVAS_COLORS.DANGER,
             },
             {
-                label: '推荐直进',
+                label: '最多空位',
                 value: bestValue,
                 valueColor: bestColor,
             },
@@ -684,7 +685,25 @@ export class WhereisCanvas extends BaseCanvas {
             const row1MidY = y + CARD_PAD_TOP + CARD_ROW1_H / 2;
             const slotTagText = free <= 0 ? 'FULL' : `剩 ${free} 空位`;
             const slotTagW = measureMiniTagWidth(ctx, slotTagText, 8.5);
-            const rightBlockW = loadBarW + 10 + slotTagW;
+
+            const ratio =
+                server.max_players > 0
+                    ? server.current_players / server.max_players
+                    : 0;
+            const barX = innerRight - slotTagW - 10 - loadBarW;
+
+            // 一等公民地图铭牌(与 #p 完全统一的 3 段式头部: 服务器名 | 地图铭牌 | 负载/空位)
+            const shortMapHdr = server.map_id
+                ? getMapShortName(server.map_id)
+                : '';
+            const mapHdrLabel = shortMapHdr || server.map_name || '-';
+            const mapRightX = barX - 14;
+            const mapW = renderMapPlate(ctx, mapRightX, row1MidY, mapHdrLabel, {
+                maxW: 220,
+                height: 26,
+                fontPt: 12,
+                align: 'right',
+            });
 
             const modeText = server.mode?.trim()
                 ? server.mode.trim().toUpperCase()
@@ -698,7 +717,7 @@ export class WhereisCanvas extends BaseCanvas {
             const nodeW = ctx.measureText(nodeCode).width;
             const nameMaxW = Math.max(
                 80,
-                innerW - nodeW - 8 - modeBlockW - rightBlockW - 14,
+                mapRightX - mapW - 14 - (innerX + nodeW + 8) - modeBlockW,
             );
 
             ctx.save();
@@ -726,11 +745,6 @@ export class WhereisCanvas extends BaseCanvas {
                 );
             }
 
-            const ratio =
-                server.max_players > 0
-                    ? server.current_players / server.max_players
-                    : 0;
-            const barX = innerRight - slotTagW - 10 - loadBarW;
             drawSegmentedLoadBar(ctx, barX, row1MidY - 4.5, ratio, accent);
             renderMiniTag(ctx, innerRight, row1MidY - 9, slotTagText, accent, {
                 height: 18,
@@ -818,41 +832,7 @@ export class WhereisCanvas extends BaseCanvas {
             ctx.stroke();
             ctx.restore();
 
-            const shortMap = server.map_id ? getMapShortName(server.map_id) : '';
-            const mapDisplay = shortMap || server.map_name || '-';
-            const joinText =
-                free <= 0
-                    ? '已满载 · 需排队'
-                    : free <= 3
-                      ? `紧张 · 仅剩 ${free} 空位`
-                      : `可直进 · 剩 ${free} 空位`;
-            const joinColor =
-                free <= 0
-                    ? CANVAS_COLORS.DANGER
-                    : free <= 3
-                      ? CANVAS_COLORS.AMBER_400
-                      : CANVAS_COLORS.SUCCESS;
             const leftMetaSegments: TextSegment[] = [
-                {
-                    text: mapDisplay,
-                    color: CANVAS_COLORS.AMBER_400,
-                    font: buildCanvasFont(11, CANVAS_FONT.weight.bold, 'mono'),
-                },
-                {
-                    text: '  ·  ',
-                    color: CANVAS_COLORS.TEXT_MUTED,
-                    font: metaSansFont,
-                },
-                {
-                    text: joinText,
-                    color: joinColor,
-                    font: metaSansFont,
-                },
-                {
-                    text: '  ·  ',
-                    color: CANVAS_COLORS.TEXT_MUTED,
-                    font: metaSansFont,
-                },
                 {
                     text: `匹配 ${group.users.length} 人`,
                     color: CANVAS_COLORS.TEXT_MUTED,

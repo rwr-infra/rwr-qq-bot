@@ -28,6 +28,7 @@ import {
     measureMiniTagWidth,
     renderCard,
     renderEmptyCard,
+    renderMapPlate,
     renderMiniTag,
     renderOfflineAlertBar,
     renderSectionHeader,
@@ -54,9 +55,9 @@ const SECTION_HEADER_H = 34;
 
 const CARD_GAP = CANVAS_SPACE[3]; // 12
 const CARD_PAD_X = CANVAS_SPACE[4]; // 16
-const CARD_PAD_Y = 14;
-const CARD_HEADER_H = 26;
-const HEADER_TO_GRID_GAP = 10;
+const CARD_PAD_Y = 13;
+const CARD_HEADER_H = 30;
+const HEADER_TO_GRID_GAP = 11;
 const CARD_ACCENT_BAR_W = 4;
 
 const ROSTER_COLS = 4;
@@ -67,10 +68,8 @@ const ROSTER_CUT = 4;
 const MOD_BADGE_W = 30;
 const MOD_BADGE_H = 15;
 
-const STANDBY_CHIP_H = 30;
-const STANDBY_GAP_X = 8;
-const STANDBY_GAP_Y = 8;
-const STANDBY_PAD_X = 10;
+const STANDBY_ROW_H = 34;
+const STANDBY_ROW_GAP = 6;
 
 const OFFLINE_ROW_H = 30;
 const OFFLINE_ROW_GAP = 6;
@@ -109,23 +108,6 @@ interface StandbyEntry {
     mapShort: string;
 }
 
-interface StandbyChipLayout {
-    entry: StandbyEntry;
-    displayName: string;
-    countText: string;
-    w: number;
-    codeW: number;
-    nameW: number;
-    mapW: number;
-    sepW: number;
-    countW: number;
-    tagW: number;
-}
-
-interface MiniTagSpec {
-    text: string;
-    color: string;
-}
 
 /**
  * 玩家分布画布 — Iteration 02 Personnel Roster HUD (880px 固定宽):
@@ -147,7 +129,6 @@ export class PlayersCanvas extends BaseCanvas {
 
     private occupiedEntries: RosterEntry[] = [];
     private standbyEntries: StandbyEntry[] = [];
-    private standbyLines: StandbyChipLayout[][] = [];
     private totalPlayers = 0;
     private totalCap = 0;
     private totalMods = 0;
@@ -191,31 +172,6 @@ export class PlayersCanvas extends BaseCanvas {
         return `${elapsedMin}分钟前`;
     }
 
-    private buildMiniTags(entry: RosterEntry): MiniTagSpec[] {
-        const mapLabel =
-            entry.duration && entry.duration !== '-'
-                ? `${entry.mapShort} · ${entry.duration}`
-                : entry.mapShort;
-        const free = Math.max(
-            0,
-            entry.server.max_players - entry.server.current_players,
-        );
-        const tags: MiniTagSpec[] = [
-            { text: mapLabel, color: CANVAS_COLORS.AMBER_500 },
-            free <= 0
-                ? { text: '满载 FULL', color: CANVAS_COLORS.DANGER }
-                : free <= 3
-                  ? { text: `剩 ${free} 空位`, color: CANVAS_COLORS.AMBER_500 }
-                  : { text: `剩 ${free} 空位`, color: CANVAS_COLORS.SUCCESS },
-        ];
-        if (entry.modCount > 0) {
-            tags.push({
-                text: `★ ${entry.modCount} MOD`,
-                color: CANVAS_COLORS.AMBER_500,
-            });
-        }
-        return tags;
-    }
 
     /**
      * 自适应 4 轨跨列排版: 短 ID 保持 1 轨(4列)，长 ID 自动跨 2/3/4 轨避免被过早截断。
@@ -304,98 +260,6 @@ export class PlayersCanvas extends BaseCanvas {
         ctx.restore();
     }
 
-    private layoutStandbyChips(ctx: Canvas2DContext): StandbyChipLayout[][] {
-        if (this.standbyEntries.length === 0) {
-            return [];
-        }
-
-        const codeFont = buildCanvasFont(9, CANVAS_FONT.weight.bold, 'mono');
-        const nameFont = buildCanvasFont(
-            CANVAS_FONT.size.sm,
-            CANVAS_FONT.weight.bold,
-            'sans',
-        );
-        const mapFont = buildCanvasFont(10, CANVAS_FONT.weight.normal, 'mono');
-        const countFont = buildCanvasFont(10, CANVAS_FONT.weight.bold, 'mono');
-        const tagFont = buildCanvasFont(9, CANVAS_FONT.weight.bold, 'mono');
-
-        const sepText = '  ·  ';
-        const tagText = '[可直进]';
-        const accentW = 2;
-        const innerGapCode = 8;
-        const innerGapName = 10;
-        const innerGapTag = 8;
-
-        ctx.font = mapFont;
-        const sepW = ctx.measureText(sepText).width;
-        ctx.font = tagFont;
-        const tagW = ctx.measureText(tagText).width;
-
-        const lines: StandbyChipLayout[][] = [];
-        let currentLine: StandbyChipLayout[] = [];
-        let cursorX = 0;
-
-        for (const entry of this.standbyEntries) {
-            const countText = `${entry.server.current_players}/${entry.server.max_players}`;
-
-            ctx.font = codeFont;
-            const codeW = ctx.measureText(entry.nodeCode).width;
-            ctx.font = mapFont;
-            const mapW = ctx.measureText(entry.mapShort).width;
-            ctx.font = countFont;
-            const countW = ctx.measureText(countText).width;
-
-            const fixedW =
-                STANDBY_PAD_X +
-                accentW +
-                codeW +
-                innerGapCode +
-                innerGapName +
-                mapW +
-                sepW +
-                countW +
-                innerGapTag +
-                tagW +
-                STANDBY_PAD_X;
-            const maxNameW = Math.max(48, CONTENT_W - fixedW);
-
-            ctx.font = nameFont;
-            const displayName = truncate(ctx, entry.server.name, maxNameW);
-            const nameW = ctx.measureText(displayName).width;
-            const chipW = Math.min(CONTENT_W, Math.ceil(fixedW + nameW));
-
-            const item: StandbyChipLayout = {
-                entry,
-                displayName,
-                countText,
-                w: chipW,
-                codeW,
-                nameW,
-                mapW,
-                sepW,
-                countW,
-                tagW,
-            };
-
-            if (
-                currentLine.length > 0 &&
-                cursorX + chipW > CONTENT_W
-            ) {
-                lines.push(currentLine);
-                currentLine = [item];
-                cursorX = chipW + STANDBY_GAP_X;
-            } else {
-                currentLine.push(item);
-                cursorX += chipW + STANDBY_GAP_X;
-            }
-        }
-
-        if (currentLine.length > 0) {
-            lines.push(currentLine);
-        }
-
-        return lines;
-    }
 
     /**
      * 测量阶段: 分类活跃/待命节点、汇总人数与管理员、预计算待命芯片换行及画布尺寸。
@@ -450,7 +314,6 @@ export class PlayersCanvas extends BaseCanvas {
         this.totalPlayers = totalPlayers;
         this.totalCap = totalCap;
         this.totalMods = totalMods;
-        this.standbyLines = this.layoutStandbyChips(ctx);
 
         const footerW = this.estimateFooterWidth(ctx);
         this.renderWidth = Math.max(CANVAS_MAX_WIDTH, footerW);
@@ -476,11 +339,9 @@ export class PlayersCanvas extends BaseCanvas {
             }
 
             if (this.standbyEntries.length > 0) {
+                const count = this.standbyEntries.length;
                 y += SECTION_HEADER_H;
-                const rows = this.standbyLines.length;
-                if (rows > 0) {
-                    y += rows * STANDBY_CHIP_H + (rows - 1) * STANDBY_GAP_Y;
-                }
+                y += count * STANDBY_ROW_H + (count - 1) * STANDBY_ROW_GAP;
                 y += SECTION_GAP;
             }
         }
@@ -703,22 +564,43 @@ export class PlayersCanvas extends BaseCanvas {
         entry: RosterEntry,
         countColor: string,
     ): void {
-        const midY = headerY + CARD_HEADER_H / 2;
         const innerLeft = cardX + CARD_PAD_X;
         const innerRight = cardX + cardW - CARD_PAD_X;
+        const midY = headerY + CARD_HEADER_H / 2;
 
-        // 右侧: 人数 + 10 格倾斜占用条
+        // 三段一等公民对齐: 服务器名 | 地图铭牌 | 负载/空位
+        const free = Math.max(
+            0,
+            entry.server.max_players - entry.server.current_players,
+        );
+        const slotText = free <= 0 ? 'FULL' : `剩 ${free} 空位`;
+        const slotColor =
+            free <= 0
+                ? CANVAS_COLORS.DANGER
+                : free <= 3
+                  ? CANVAS_COLORS.AMBER_500
+                  : CANVAS_COLORS.SUCCESS;
+        const tagH = 18;
+        const slotW = renderMiniTag(
+            ctx,
+            innerRight,
+            midY - tagH / 2,
+            slotText,
+            slotColor,
+            { height: tagH, fontPt: 8.5, align: 'right' },
+        );
+
+        const countRightX = innerRight - slotW - 10;
         const countText = `${entry.server.current_players}/${entry.server.max_players}`;
-        const countFont = buildCanvasFont(12, CANVAS_FONT.weight.bold, 'mono');
-        ctx.font = countFont;
+        ctx.font = buildCanvasFont(12, CANVAS_FONT.weight.bold, 'mono');
         const countW = ctx.measureText(countText).width;
         ctx.fillStyle = countColor;
         ctx.textAlign = 'right';
-        drawInkCenteredText(ctx, countText, innerRight, midY);
+        drawInkCenteredText(ctx, countText, countRightX, midY);
 
         const barW = getSegmentedLoadBarWidth();
         const barH = 9;
-        const barX = innerRight - countW - 10 - barW;
+        const barX = countRightX - countW - 10 - barW;
         const ratio =
             entry.server.max_players > 0
                 ? entry.server.current_players / entry.server.max_players
@@ -727,8 +609,18 @@ export class PlayersCanvas extends BaseCanvas {
             segH: barH,
         });
 
-        // 左侧: 节点编号 + 服务器名 + 战术微标签
-        const leftMaxX = barX - 12;
+        // 一等公民地图铭牌(右对齐至负载区前, 与服务器名和负载同级)
+        const mapRightX = barX - 14;
+        const mapW = renderMapPlate(ctx, mapRightX, midY, entry.mapShort || '-', {
+            duration: entry.duration,
+            maxW: 220,
+            height: 26,
+            fontPt: 12,
+            align: 'right',
+        });
+
+        // 左侧: 节点编号 + 服务器名 + 可选 MOD 徽章
+        const leftMaxX = mapRightX - mapW - 14;
         let cursorX = innerLeft;
 
         ctx.font = buildCanvasFont(9, CANVAS_FONT.weight.bold, 'mono');
@@ -737,41 +629,23 @@ export class PlayersCanvas extends BaseCanvas {
         drawInkCenteredText(ctx, entry.nodeCode, cursorX, midY);
         cursorX += ctx.measureText(entry.nodeCode).width + 8;
 
-        const miniTags = this.buildMiniTags(entry);
-        const tagGap = 6;
-        const nameToTagGap = miniTags.length > 0 ? 10 : 0;
-        const tagsTotalW = miniTags.reduce(
-            (acc, tag, idx) =>
-                acc +
-                measureMiniTagWidth(ctx, tag.text, 8.5) +
-                (idx < miniTags.length - 1 ? tagGap : 0),
-            0,
-        );
-
-        const nameFont = buildCanvasFont(14, CANVAS_FONT.weight.bold, 'sans');
-        const nameBudget = Math.max(
-            48,
-            leftMaxX - cursorX - nameToTagGap - tagsTotalW,
-        );
-        ctx.font = nameFont;
+        const modText = entry.modCount > 0 ? `★ ${entry.modCount} MOD` : '';
+        const modTotalW = modText
+            ? 10 + measureMiniTagWidth(ctx, modText, 8.5)
+            : 0;
+        const nameBudget = Math.max(48, leftMaxX - cursorX - modTotalW);
+        ctx.font = buildCanvasFont(14, CANVAS_FONT.weight.bold, 'sans');
         const truncatedName = truncate(ctx, entry.server.name, nameBudget);
         ctx.fillStyle = CANVAS_COLORS.TEXT;
         ctx.textAlign = 'left';
         drawInkCenteredText(ctx, truncatedName, cursorX, midY);
-        cursorX += ctx.measureText(truncatedName).width + nameToTagGap;
+        cursorX += ctx.measureText(truncatedName).width + 10;
 
-        const tagH = 18;
-        const tagY = midY - tagH / 2;
-        for (const tag of miniTags) {
-            const tagW = measureMiniTagWidth(ctx, tag.text, 8.5);
-            if (cursorX + tagW > leftMaxX) {
-                break;
-            }
-            renderMiniTag(ctx, cursorX, tagY, tag.text, tag.color, {
+        if (modText && cursorX + measureMiniTagWidth(ctx, modText, 8.5) <= leftMaxX) {
+            renderMiniTag(ctx, cursorX, midY - tagH / 2, modText, CANVAS_COLORS.AMBER_500, {
                 height: tagH,
                 fontPt: 8.5,
             });
-            cursorX += tagW + tagGap;
         }
     }
 
@@ -860,84 +734,83 @@ export class PlayersCanvas extends BaseCanvas {
         );
 
         const codeFont = buildCanvasFont(9, CANVAS_FONT.weight.bold, 'mono');
-        const nameFont = buildCanvasFont(
-            CANVAS_FONT.size.sm,
-            CANVAS_FONT.weight.bold,
-            'sans',
-        );
-        const mapFont = buildCanvasFont(10, CANVAS_FONT.weight.normal, 'mono');
-        const countFont = buildCanvasFont(10, CANVAS_FONT.weight.bold, 'mono');
-        const tagFont = buildCanvasFont(9, CANVAS_FONT.weight.bold, 'mono');
+        const nameFont = buildCanvasFont(12, CANVAS_FONT.weight.bold, 'sans');
+        const countFont = buildCanvasFont(11, CANVAS_FONT.weight.bold, 'mono');
+        const statusFont = buildCanvasFont(8.5, CANVAS_FONT.weight.bold, 'mono');
 
-        this.standbyLines.forEach((line, rowIdx) => {
-            let cx = CONTENT_X;
-            const midY = y + STANDBY_CHIP_H / 2;
+        this.standbyEntries.forEach((entry, idx) => {
+            const midY = y + STANDBY_ROW_H / 2;
 
-            for (const chip of line) {
-                ctx.save();
-                chamferRectPath(
-                    ctx,
-                    cx,
-                    y,
-                    chip.w,
-                    STANDBY_CHIP_H,
-                    CANVAS_CHAMFER.sm,
-                );
-                ctx.fillStyle = CANVAS_COLORS.BG_OVERLAY_WEAK;
-                ctx.fill();
-                ctx.lineWidth = 1;
-                ctx.strokeStyle = CANVAS_COLORS.BORDER_WEAK;
-                ctx.stroke();
+            ctx.save();
+            chamferRectPath(
+                ctx,
+                CONTENT_X,
+                y,
+                CONTENT_W,
+                STANDBY_ROW_H,
+                CANVAS_CHAMFER.sm,
+            );
+            ctx.fillStyle = CANVAS_COLORS.BG_OVERLAY_WEAK;
+            ctx.fill();
+            ctx.lineWidth = 1;
+            ctx.strokeStyle = CANVAS_COLORS.BORDER_WEAK;
+            ctx.stroke();
 
-                this.drawClippedLeftBar(
-                    ctx,
-                    cx,
-                    y,
-                    chip.w,
-                    STANDBY_CHIP_H,
-                    CANVAS_CHAMFER.sm,
-                    CANVAS_COLORS.WARM_500,
-                    2,
-                );
+            this.drawClippedLeftBar(
+                ctx,
+                CONTENT_X,
+                y,
+                CONTENT_W,
+                STANDBY_ROW_H,
+                CANVAS_CHAMFER.sm,
+                CANVAS_COLORS.WARM_500,
+                3,
+            );
 
-                let tx = cx + STANDBY_PAD_X + 2;
-                ctx.textAlign = 'left';
+            // 右起列对齐: IDLE | 0/16 | 地图名(突出)
+            const innerRight = CONTENT_X + CONTENT_W - CARD_PAD_X;
+            ctx.textAlign = 'right';
+            ctx.font = statusFont;
+            ctx.fillStyle = CANVAS_COLORS.MUTED_DIMMER;
+            drawInkCenteredText(ctx, 'IDLE', innerRight, midY);
 
-                ctx.font = codeFont;
-                ctx.fillStyle = CANVAS_COLORS.AMBER_500;
-                drawInkCenteredText(ctx, chip.entry.nodeCode, tx, midY);
-                tx += chip.codeW + 8;
+            const countRightX = innerRight - 56;
+            const countText = `${entry.server.current_players}/${entry.server.max_players}`;
+            ctx.font = countFont;
+            ctx.fillStyle = CANVAS_COLORS.WARM_300;
+            drawInkCenteredText(ctx, countText, countRightX, midY);
 
-                ctx.font = nameFont;
-                ctx.fillStyle = CANVAS_COLORS.TEXT;
-                drawInkCenteredText(ctx, chip.displayName, tx, midY);
-                tx += chip.nameW + 10;
+            const mapRightX = countRightX - 72;
+            const mapW = renderMapPlate(ctx, mapRightX, midY, entry.mapShort || '-', {
+                maxW: 200,
+                height: 22,
+                fontPt: 11,
+                align: 'right',
+            });
 
-                ctx.font = mapFont;
-                ctx.fillStyle = CANVAS_COLORS.TEXT_MUTED;
-                drawInkCenteredText(ctx, chip.entry.mapShort, tx, midY);
-                tx += chip.mapW;
+            // 左侧: SRV-XX + 服务器名
+            let tx = CONTENT_X + CARD_PAD_X;
+            ctx.textAlign = 'left';
+            ctx.font = codeFont;
+            ctx.fillStyle = CANVAS_COLORS.AMBER_500;
+            drawInkCenteredText(ctx, entry.nodeCode, tx, midY);
+            tx += ctx.measureText(entry.nodeCode).width + 10;
 
-                ctx.fillStyle = CANVAS_COLORS.MUTED_DIM;
-                drawInkCenteredText(ctx, '  ·  ', tx, midY);
-                tx += chip.sepW;
+            const nameMaxW = Math.max(80, mapRightX - mapW - 18 - tx);
+            ctx.font = nameFont;
+            ctx.fillStyle = CANVAS_COLORS.TEXT;
+            drawInkCenteredText(
+                ctx,
+                truncate(ctx, entry.server.name, nameMaxW),
+                tx,
+                midY,
+            );
 
-                ctx.font = countFont;
-                ctx.fillStyle = CANVAS_COLORS.WARM_300;
-                drawInkCenteredText(ctx, chip.countText, tx, midY);
-                tx += chip.countW + 8;
+            ctx.restore();
 
-                ctx.font = tagFont;
-                ctx.fillStyle = CANVAS_COLORS.SUCCESS;
-                drawInkCenteredText(ctx, '[可直进]', tx, midY);
-
-                ctx.restore();
-                cx += chip.w + STANDBY_GAP_X;
-            }
-
-            y += STANDBY_CHIP_H;
-            if (rowIdx < this.standbyLines.length - 1) {
-                y += STANDBY_GAP_Y;
+            y += STANDBY_ROW_H;
+            if (idx < this.standbyEntries.length - 1) {
+                y += STANDBY_ROW_GAP;
             }
         });
 
