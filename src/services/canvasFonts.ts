@@ -65,12 +65,7 @@ export function initCanvasFonts() {
     const bundledConsola = path.join(process.cwd(), 'consola.ttf');
     if (fs.existsSync(bundledConsola)) {
         try {
-            // Signature: addFamily(familyName, weight|options, [files])
-            const native = (FontLibrary as any).native as
-                | { addFamily: (...args: any[]) => unknown }
-                | undefined;
-            native?.addFamily('Consolas', 400, [bundledConsola]);
-            native?.addFamily('Consolas', 700, [bundledConsola]);
+            FontLibrary.use('Consolas', [bundledConsola]);
         } catch {
             // Ignore font registration failures; rendering will fall back to system fonts.
         }
