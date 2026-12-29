@@ -7,14 +7,10 @@ import {
     ANALYSIS_HOURS_DATA_FILE,
     ANALYSIS_SERVER_DATA_FILE,
 } from '../types/constants';
-import type {
-    IAnalysisData,
-    IServerAnalyticsFile,
-    OnlineServerItem,
-} from '../types/types';
+import type { IAnalysisData, IServerAnalyticsFile } from '../types/types';
 
 let currentPlayers = 16;
-const mockReadAnalyticsJson = vi.fn(() => null);
+const mockReadAnalyticsJson = vi.fn((..._args: unknown[]) => null);
 const mockWriteAnalyticsJson = vi.fn();
 
 vi.mock('../utils/utils', async (importOriginal) => {
@@ -23,7 +19,7 @@ vi.mock('../utils/utils', async (importOriginal) => {
         ...actual,
         queryAllServers: vi.fn(async () => [
             {
-                ...(serversFixture.serverList[0] as OnlineServerItem),
+                ...serversFixture.serverList[0],
                 current_players: currentPlayers,
             },
         ]),
