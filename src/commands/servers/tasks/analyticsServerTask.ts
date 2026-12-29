@@ -162,15 +162,14 @@ export class AnalysticsServerTask {
         this.isRunning = true;
         AnalysticsServerTask.updateCount(env);
 
-        AnalysticsServerTask.job = new CronJob(
-            AnalysticsServerTask.timesInterval,
-            () => {
+        AnalysticsServerTask.job = CronJob.from({
+            cronTime: AnalysticsServerTask.timesInterval,
+            onTick: () => {
                 AnalysticsServerTask.isRunning = true;
                 AnalysticsServerTask.updateCount(env);
             },
-            null,
-            true,
-            'Asia/Shanghai',
-        );
+            start: true,
+            timeZone: 'Asia/Shanghai',
+        });
     }
 }

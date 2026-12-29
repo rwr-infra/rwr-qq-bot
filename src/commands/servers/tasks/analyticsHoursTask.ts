@@ -79,15 +79,14 @@ export class AnalysticsHoursTask {
         // 立即调用一次
         AnalysticsHoursTask.updateCount(env);
 
-        AnalysticsHoursTask.job = new CronJob(
-            AnalysticsHoursTask.timesInterval,
-            () => {
+        AnalysticsHoursTask.job = CronJob.from({
+            cronTime: AnalysticsHoursTask.timesInterval,
+            onTick: () => {
                 AnalysticsHoursTask.isRunning = true;
                 AnalysticsHoursTask.updateCount(env);
             },
-            null,
-            true,
-            'Asia/Shanghai'
-        );
+            start: true,
+            timeZone: 'Asia/Shanghai',
+        });
     }
 }
